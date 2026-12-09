@@ -4,7 +4,9 @@ import Foundation
 
 enum Paths {
     static let home = FileManager.default.homeDirectoryForCurrentUser
-    static let support = home.appendingPathComponent("Library/Application Support/Murmur", isDirectory: true)
+    /// Murmur's data folder. MURMUR_DATA points it somewhere else, for trying things out on a copy.
+    static let support = ProcessInfo.processInfo.environment["MURMUR_DATA"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        ?? home.appendingPathComponent("Library/Application Support/Murmur", isDirectory: true)
     static let vocabulary = support.appendingPathComponent("vocabulary.txt")
     static let serverLog = home.appendingPathComponent("Library/Logs/Murmur-whisper.log")
     static let recording = FileManager.default.temporaryDirectory.appendingPathComponent("murmur.wav")

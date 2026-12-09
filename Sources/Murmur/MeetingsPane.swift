@@ -72,7 +72,7 @@ struct MeetingsHome: View {
                         .transition(.opacity)
                 }
 
-                if store.meetings.isEmpty {
+                if store.topLevel.isEmpty {
                     EmptyMeetings()
                 } else {
                     ForEach(days, id: \.day) { group in
@@ -87,7 +87,7 @@ struct MeetingsHome: View {
                                         store.open = meeting.id
                                     }
                                     .contextMenu {
-                                        Button("Copy for Claude") { copy(meeting.markdown()) }
+                                        Button("Copy for Claude") { copy(store.markdown(meeting)) }
                                         Divider()
                                         Button("Delete", role: .destructive) { withAnimation(.smooth) { store.delete(meeting.id) } }
                                     }
@@ -136,7 +136,7 @@ struct MeetingsHome: View {
     }
 
     private var days: [(day: Date, meetings: [Meeting])] {
-        let grouped = Dictionary(grouping: store.meetings) { Calendar.current.startOfDay(for: $0.started) }
+        let grouped = Dictionary(grouping: store.topLevel) { Calendar.current.startOfDay(for: $0.started) }
         return grouped.keys.sorted(by: >).map { ($0, grouped[$0]!.sorted { $0.started > $1.started }) }
     }
 
@@ -293,11 +293,12 @@ struct MeetingRow: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: 14) {
-                GlossyIcon(symbol: meeting.kind.symbol, tint: meeting.kind.tint, size: 38)
+                GlossyIcon(symbol: meeting.isCombined ? "rectangle.stack.fill" : meeting.kind.symbol, tint: meeting.kind.tint, size: 38)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
                         Text(meeting.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                         StageBadge(meeting: meeting, progress: progress)
+                        if let parts = meeting.parts, !parts.isEmpty { Tag("\(parts.count) parts", tint: .indigo) }
                     }
                     if let preview {
                         Text(preview).font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(1)
@@ -426,9 +427,12 @@ struct LiveMeetingView: View {
             .padding(.top, 30)
             .padding(.horizontal, 34)
 
-            LiveTranscript(live: live, you: settings.prefs.yourName)
-                .padding(.horizontal, 34)
-                .padding(.vertical, 22)
+            HStack(alignment: .top, spacing: 16) {
+                LiveTranscript(live: live, you: settings.prefs.yourName)
+                LiveNotes(live: live).frame(width: 300)
+            }
+            .padding(.horizontal, 34)
+            .padding(.vertical, 22)
 
             HStack(spacing: 12) {
                 Button("Discard") { confirmDiscard = true }
@@ -457,6 +461,45 @@ struct LiveMeetingView: View {
             Button("Discard Recording", role: .destructive) { recorder.discard() }
         } message: {
             Text("The audio and transcript so far are deleted.")
+        }
+    }
+}
+
+/// Your notes beside the live transcript; they're saved with the meeting as you type.
+struct LiveNotes: View {
+    @ObservedObject var live: LiveMeeting
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "pencil.and.scribble")
+                    .foregroundStyle(LinearGradient(colors: [.orange, .pink], startPoint: .topLeading, endPoint: .bottomTrailing))
+                Text("Your notes").foregroundStyle(.secondary)
+            }
+            .font(.system(size: 13, weight: .semibold))
+            ZStack(alignment: .topLeading) {
+                if live.notes.isEmpty {
+                    Text("Jot things down as you go. They're kept with the meeting.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 5)
+                        .allowsHitTesting(false)
+                }
+                TextEditor(text: $live.notes)
+                    .font(.system(size: 14))
+                    .lineSpacing(3)
+                    .scrollContentBackground(.hidden)
+                    .scrollIndicators(.never)
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .surface(radius: 20, padding: 18)
+        .task(id: live.notes) {
+            // Saved as you go, so nothing is lost if Murmur stops mid-meeting.
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            let notes = live.notes
+            MeetingStore.shared.update(live.id) { $0.yourNotes = notes.isEmpty ? nil : notes }
         }
     }
 }
@@ -621,14 +664,20 @@ struct MeetingDetail: View {
     @State private var title = ""
     @State private var copied = false
     @State private var confirmDelete = false
+    @State private var combining = false
+    @State private var problem: String?
+
+    /// A combined meeting's parts, in order; [] for an ordinary meeting.
+    private var parts: [Meeting] { store.parts(of: meeting) }
+    private var hasSpeech: Bool { !meeting.turns.isEmpty || parts.contains { !$0.turns.isEmpty } }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
-                Button { store.open = nil } label: {
+                Button { store.open = meeting.partOf } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left").font(.system(size: 11, weight: .bold))
-                        Text("Meetings")
+                        Text(meeting.partOf.flatMap { store.meeting($0)?.title } ?? "Meetings").lineLimit(1)
                     }
                     .font(.system(size: 13, weight: .medium))
                 }
@@ -637,46 +686,66 @@ struct MeetingDetail: View {
 
                 header
                 actions
-                if meeting.kind != .solo, !meeting.speakers.isEmpty { people }
+                if !meeting.isCombined, meeting.kind != .solo, !meeting.speakers.isEmpty {
+                    PeopleRow(meeting: meeting, store: store)
+                }
                 status
-                SummaryCard(meeting: meeting, recorder: recorder)
-                transcript
+                SummaryCard(meeting: meeting, recorder: recorder, hasSpeech: hasSpeech)
+                YourNotesCard(meeting: meeting, store: store)
+                if meeting.isCombined {
+                    ForEach(Array(parts.enumerated()), id: \.element.id) { index, part in
+                        PartSection(number: index + 1, part: part, store: store, playback: playback)
+                    }
+                } else {
+                    transcript
+                }
             }
             .padding(.horizontal, 36)
             .padding(.top, 26)
-            .padding(.bottom, meeting.hasAudio ? 90 : 36)
+            .padding(.bottom, playback.duration > 0 ? 90 : 36)
             .frame(maxWidth: 880, alignment: .leading)
             .frame(maxWidth: .infinity)
             .animation(.smooth, value: meeting)
         }
         .ambientGlow([meeting.kind.tint, .purple, .pink])
         .overlay(alignment: .bottom) {
-            if meeting.hasAudio, !meeting.isWorking {
-                PlayerCapsule(playback: playback)
+            if playback.duration > 0, !meeting.isWorking {
+                PlayerCapsule(playback: playback, caption: caption)
                     .padding(.bottom, 16)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .onAppear {
             title = meeting.title
-            playback.load(meeting)
+            playback.load(meeting.isCombined ? parts.first : meeting)
         }
         .onDisappear {
             saveTitle()
             playback.pause()
         }
         .onChange(of: meeting.title) { title = meeting.title }
-        .onChange(of: meeting.stage) { if meeting.stage == .ready { playback.load(meeting) } }
+        .onChange(of: meeting.stage) { if meeting.stage == .ready, !meeting.isCombined { playback.load(meeting) } }
         .confirmationDialog("Delete “\(meeting.title)”?", isPresented: $confirmDelete) {
             Button("Delete Meeting", role: .destructive) { store.delete(meeting.id) }
         } message: {
-            Text("Its summary, transcript and recording are deleted.")
+            Text(meeting.isCombined
+                ? "Its \(parts.count) parts go too, with their transcripts and recordings. To keep them, separate the parts instead."
+                : "Its summary, your notes, the transcript and the recording are deleted.")
         }
+        .sheet(isPresented: $combining) {
+            CombineSheet(meeting: meeting, store: store) { others in combine(with: others) }
+        }
+    }
+
+    /// "Part 2" under the player of a combined meeting, so you know which recording is playing.
+    private var caption: String? {
+        guard meeting.isCombined, let index = parts.firstIndex(where: { $0.id == playback.loaded }) else { return nil }
+        return "Part \(index + 1)"
     }
 
     private var header: some View {
         HStack(alignment: .top, spacing: 18) {
-            GlossyIcon(symbol: meeting.kind.symbol, tint: meeting.kind.tint, size: 60)
+            GlossyIcon(symbol: meeting.isCombined ? "rectangle.stack.fill" : meeting.kind.symbol, tint: meeting.kind.tint, size: 60)
             VStack(alignment: .leading, spacing: 8) {
                 TextField("Title", text: $title, axis: .vertical)
                     .textFieldStyle(.plain)
@@ -686,7 +755,11 @@ struct MeetingDetail: View {
                     Label(meeting.started.formatted(.dateTime.weekday(.wide).day().month(.wide)), systemImage: "calendar")
                     Label(meeting.started.formatted(date: .omitted, time: .shortened), systemImage: "clock")
                     if meeting.duration > 0 { Label(meeting.durationText, systemImage: "timer") }
-                    Label(meeting.kind.title, systemImage: meeting.kind.symbol)
+                    if meeting.isCombined {
+                        Label("\(parts.count) parts", systemImage: "rectangle.stack")
+                    } else {
+                        Label(meeting.kind.title, systemImage: meeting.kind.symbol)
+                    }
                 }
                 .font(.system(size: 12.5))
                 .foregroundStyle(.secondary)
@@ -698,7 +771,7 @@ struct MeetingDetail: View {
     private var actions: some View {
         HStack(spacing: 10) {
             Button {
-                copy(meeting.markdown())
+                copy(store.markdown(meeting))
                 withAnimation(.spring(response: 0.3)) { copied = true }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { withAnimation(.smooth) { copied = false } }
             } label: {
@@ -711,15 +784,15 @@ struct MeetingDetail: View {
             }
             .buttonStyle(CapsuleButtonStyle(tint: copied ? .green : .accentColor))
             .keyboardShortcut("c", modifiers: [.command, .shift])
-            .disabled(meeting.turns.isEmpty)
-            .help("The summary and the whole transcript as Markdown, ready to paste into Claude Code (⇧⌘C)")
+            .disabled(!hasSpeech && meeting.writtenNotes.isEmpty)
+            .help("The summary, your notes and the whole transcript as Markdown, ready to paste into Claude Code (⇧⌘C)")
 
             Menu {
-                Button("Save as Markdown…") { export(meeting.markdown(), type: "md") }
-                Button("Save as Text…") { export(meeting.plainTranscript, type: "txt") }
+                Button("Save as Markdown…") { export(store.markdown(meeting), type: "md") }
+                Button("Save as Text…") { export(meeting.plainTranscript(parts: parts), type: "txt") }
                 Divider()
                 Button("Copy Summary") { copy(meeting.notes?.summary ?? "") }.disabled(meeting.notes == nil)
-                Button("Copy Transcript") { copy(meeting.plainTranscript) }
+                Button("Copy Transcript") { copy(meeting.plainTranscript(parts: parts)) }
             } label: {
                 Label("Export", systemImage: "square.and.arrow.up")
             }
@@ -731,11 +804,24 @@ struct MeetingDetail: View {
 
             Menu {
                 Button("Summarise Again") { Task { await recorder.rewriteNotes(meeting.id) } }
-                    .disabled(meeting.turns.isEmpty || meeting.isWorking)
-                Button("Transcribe Again from the Recording") { Task { await recorder.process(meeting.id) } }
-                    .disabled(!meeting.hasAudio || meeting.isWorking)
-                Button("Show Files in Finder") { NSWorkspace.shared.activateFileViewerSelecting([meeting.folder]) }
+                    .disabled(!hasSpeech || meeting.isWorking)
+                if !meeting.isCombined {
+                    Button("Transcribe Again from the Recording") { Task { await recorder.process(meeting.id) } }
+                        .disabled(!meeting.hasAudio || meeting.isWorking)
+                }
                 Divider()
+                if meeting.partOf == nil {
+                    Button("Combine with Other Meetings…") { combining = true }
+                        .disabled(meeting.isWorking)
+                }
+                if meeting.isCombined {
+                    Button("Separate the Parts") { separate() }
+                        .disabled(meeting.isWorking)
+                }
+                Divider()
+                if !meeting.isCombined {
+                    Button("Show Files in Finder") { NSWorkspace.shared.activateFileViewerSelecting([meeting.folder]) }
+                }
                 Button("Delete Meeting…", role: .destructive) { confirmDelete = true }
             } label: {
                 Image(systemName: "ellipsis")
@@ -750,23 +836,13 @@ struct MeetingDetail: View {
         }
     }
 
-    private var people: some View {
-        FlowLayout(spacing: 8) {
-            ForEach(meeting.speakers) { speaker in
-                SpeakerChip(speaker: speaker, color: speakerColor(speaker.id, in: meeting)) { name in
-                    withAnimation(.spring(response: 0.35)) {
-                        store.update(meeting.id) { m in
-                            guard let i = m.speakers.firstIndex(where: { $0.id == speaker.id }) else { return }
-                            m.speakers[i].name = name
-                            m.speakers[i].suggestion = nil
-                        }
-                    }
-                }
+    @ViewBuilder private var status: some View {
+        if let problem {
+            Banner(symbol: "exclamationmark.triangle.fill", tint: .orange, text: problem) {
+                Button("OK") { withAnimation { self.problem = nil } }
+                    .buttonStyle(CapsuleButtonStyle(tint: .orange, height: 28))
             }
         }
-    }
-
-    @ViewBuilder private var status: some View {
         if meeting.isWorking {
             ProcessingCard(meeting: meeting, progress: recorder.progress[meeting.id])
                 .transition(.opacity.combined(with: .scale(scale: 0.98)))
@@ -795,7 +871,7 @@ struct MeetingDetail: View {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("Transcript").font(.system(size: 20, weight: .bold, design: .rounded))
                 if !meeting.turns.isEmpty {
-                    Text("\(wordCount) words").font(.system(size: 12)).foregroundStyle(.tertiary)
+                    Text("\(wordCount(meeting)) words").font(.system(size: 12)).foregroundStyle(.tertiary)
                 }
             }
             if meeting.turns.isEmpty {
@@ -803,21 +879,10 @@ struct MeetingDetail: View {
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 12)
             } else {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(meeting.turns.enumerated()), id: \.element.id) { index, turn in
-                        TurnRow(turn: turn, meeting: meeting,
-                                continues: index > 0 && meeting.turns[index - 1].speaker == turn.speaker,
-                                playing: playback.playing && playback.time >= turn.start - 0.3 && playback.time < turn.end + 0.5) {
-                            playback.play(from: turn.start)
-                        }
-                    }
-                }
-                .surface(radius: 18, padding: 10)
+                TranscriptList(meeting: meeting, playback: playback)
             }
         }
     }
-
-    private var wordCount: Int { meeting.turns.reduce(0) { $0 + $1.text.split(separator: " ").count } }
 
     private func saveTitle() {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -825,6 +890,23 @@ struct MeetingDetail: View {
         store.update(meeting.id) {
             $0.title = trimmed
             $0.titleFromUser = true
+        }
+    }
+
+    private func combine(with others: [UUID]) {
+        do {
+            let combined = try store.combine([meeting.id] + others)
+            Task { await recorder.rewriteNotes(combined.id) }
+        } catch {
+            withAnimation { problem = error.localizedDescription }
+        }
+    }
+
+    private func separate() {
+        do {
+            try store.separate(meeting.id)
+        } catch {
+            withAnimation { problem = error.localizedDescription }
         }
     }
 
@@ -836,10 +918,272 @@ struct MeetingDetail: View {
     }
 }
 
+private func wordCount(_ meeting: Meeting) -> Int { meeting.turns.reduce(0) { $0 + $1.text.split(separator: " ").count } }
+
+/// Who was there, as chips you can click to rename.
+struct PeopleRow: View {
+    let meeting: Meeting
+    @ObservedObject var store: MeetingStore
+
+    var body: some View {
+        FlowLayout(spacing: 8) {
+            ForEach(meeting.speakers) { speaker in
+                SpeakerChip(speaker: speaker, color: speakerColor(speaker.id, in: meeting)) { name in
+                    withAnimation(.spring(response: 0.35)) {
+                        store.update(meeting.id) { m in
+                            guard let i = m.speakers.firstIndex(where: { $0.id == speaker.id }) else { return }
+                            m.speakers[i].name = name
+                            m.speakers[i].suggestion = nil
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One part of a combined meeting: its own title, people, summary, notes and transcript.
+struct PartSection: View {
+    let number: Int
+    let part: Meeting
+    @ObservedObject var store: MeetingStore
+    @ObservedObject var playback: Playback
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 14) {
+                Text("Part \(number)")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .frame(height: 26)
+                    .background(Capsule().fill(part.kind.tint.gradient))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(part.title).font(.system(size: 20, weight: .bold, design: .rounded))
+                    HStack(spacing: 14) {
+                        Label(part.started.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute()), systemImage: "clock")
+                        if part.duration > 0 { Label(part.durationText, systemImage: "timer") }
+                        Label(part.kind.title, systemImage: part.kind.symbol)
+                        if !part.turns.isEmpty { Text("\(wordCount(part)) words") }
+                    }
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .labelStyle(TightLabel())
+                }
+                Spacer()
+                Button("Open on Its Own") { store.open = part.id }
+                    .buttonStyle(CapsuleButtonStyle(prominent: false, height: 28))
+            }
+            if part.kind != .solo, !part.speakers.isEmpty { PeopleRow(meeting: part, store: store) }
+            if let summary = part.notes?.summary, !summary.isEmpty {
+                Text(summary)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !part.writtenNotes.isEmpty { YourNotesCard(meeting: part, store: store) }
+            if part.turns.isEmpty {
+                Text(part.isWorking ? "Murmur is still writing this part down." : "No speech was heard in this part.")
+                    .foregroundStyle(.secondary)
+            } else {
+                TranscriptList(meeting: part, playback: playback)
+            }
+        }
+        .padding(.top, 8)
+    }
+}
+
+/// A meeting's turns; click one to hear it.
+struct TranscriptList: View {
+    let meeting: Meeting
+    @ObservedObject var playback: Playback
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(meeting.turns.enumerated()), id: \.element.id) { index, turn in
+                TurnRow(turn: turn, meeting: meeting,
+                        continues: index > 0 && meeting.turns[index - 1].speaker == turn.speaker,
+                        playing: playback.loaded == meeting.id && playback.playing
+                            && playback.time >= turn.start - 0.3 && playback.time < turn.end + 0.5) {
+                    if playback.loaded != meeting.id { playback.load(meeting) }
+                    playback.play(from: turn.start)
+                }
+            }
+        }
+        .surface(radius: 18, padding: 10)
+    }
+}
+
+/// Your own notes on a meeting. Saves as you type; the summary and Claude both read them.
+struct YourNotesCard: View {
+    let meeting: Meeting
+    @ObservedObject var store: MeetingStore
+    @State private var draft: String
+    @FocusState private var focused: Bool
+
+    init(meeting: Meeting, store: MeetingStore) {
+        self.meeting = meeting
+        self.store = store
+        _draft = State(initialValue: meeting.yourNotes ?? "")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "pencil.and.scribble")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(LinearGradient(colors: [.orange, .pink], startPoint: .topLeading, endPoint: .bottomTrailing))
+                Text("Your notes").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
+            }
+            NotesEditor(text: $draft, placeholder: "Write anything down: what you decided, what to chase, what to remember.")
+                .focused($focused)
+        }
+        .surface(radius: 20, padding: 20, highlighted: focused, tint: .orange)
+        .animation(.easeOut(duration: 0.2), value: focused)
+        .onChange(of: meeting.yourNotes) {
+            // Changed elsewhere (by Claude, say): show it, unless you're typing here.
+            if !focused, (meeting.yourNotes ?? "") != draft { draft = meeting.yourNotes ?? "" }
+        }
+        .task(id: draft) {
+            try? await Task.sleep(for: .milliseconds(700))
+            if !Task.isCancelled { save() }
+        }
+        .onDisappear(perform: save)
+    }
+
+    private func save() {
+        let value: String? = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft
+        guard let current = store.meeting(meeting.id), current.yourNotes != value else { return }
+        store.update(meeting.id) { $0.yourNotes = value }
+    }
+}
+
+/// A borderless text editor that grows with what's written, with a placeholder.
+struct NotesEditor: View {
+    @Binding var text: String
+    let placeholder: String
+    var minHeight: CGFloat = 64
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            // Sizes the editor: the same text, invisible, laid out at the same width.
+            Text(text + "\n")
+                .font(.system(size: 14.5))
+                .lineSpacing(4)
+                .padding(.horizontal, 5)
+                .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
+                .opacity(0)
+                .accessibilityHidden(true)
+            if text.isEmpty {
+                Text(placeholder)
+                    .font(.system(size: 14.5))
+                    .foregroundStyle(.tertiary)
+                    .padding(.leading, 5)
+                    .allowsHitTesting(false)
+            }
+            TextEditor(text: $text)
+                .font(.system(size: 14.5))
+                .lineSpacing(4)
+                .scrollContentBackground(.hidden)
+                .scrollDisabled(true)
+        }
+    }
+}
+
+/// Picks the meetings to combine with this one; each becomes a part, in the order they happened.
+struct CombineSheet: View {
+    let meeting: Meeting
+    @ObservedObject var store: MeetingStore
+    let combine: ([UUID]) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var chosen: Set<UUID> = []
+
+    /// Every other meeting, nearest in time first.
+    private var candidates: [Meeting] {
+        store.topLevel
+            .filter { $0.id != meeting.id && !$0.isWorking }
+            .sorted { abs($0.started.timeIntervalSince(meeting.started)) < abs($1.started.timeIntervalSince(meeting.started)) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 14) {
+                GlossyIcon(symbol: "rectangle.stack.fill", tint: .indigo, size: 44)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Combine meetings").font(.system(size: 18, weight: .bold, design: .rounded))
+                    Text("“\(meeting.title)” and the meetings you pick become one meeting, with a part for each, in the order they happened. You can separate them again.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(candidates) { other in
+                        let on = chosen.contains(other.id)
+                        Button {
+                            withAnimation(.spring(response: 0.25)) { if on { chosen.remove(other.id) } else { chosen.insert(other.id) } }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 18))
+                                    .foregroundStyle(on ? Color.accentColor : .secondary)
+                                    .contentTransition(.symbolEffect(.replace))
+                                GlossyIcon(symbol: other.isCombined ? "rectangle.stack.fill" : other.kind.symbol, tint: other.kind.tint, size: 30)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(other.title).font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
+                                    Text(other.started.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())
+                                         + (other.duration > 0 ? " · \(other.durationText)" : "")
+                                         + (other.isCombined ? " · \(other.parts?.count ?? 0) parts" : ""))
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(on ? Color.accentColor.opacity(0.1) : .clear))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressableStyle())
+                    }
+                    if candidates.isEmpty {
+                        Text("There are no other meetings to combine with yet.")
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 30)
+                    }
+                }
+                .padding(6)
+            }
+            .frame(height: 300)
+            .surface(radius: 14, padding: 0)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .buttonStyle(CapsuleButtonStyle(tint: .secondary, prominent: false))
+                    .keyboardShortcut(.cancelAction)
+                Button(chosen.isEmpty ? "Combine" : "Combine \(chosen.count + 1) Meetings") {
+                    combine(Array(chosen))
+                    dismiss()
+                }
+                .buttonStyle(CapsuleButtonStyle(tint: .indigo))
+                .keyboardShortcut(.defaultAction)
+                .disabled(chosen.isEmpty)
+            }
+        }
+        .padding(24)
+        .frame(width: 540)
+    }
+}
+
 /// The summary, front and centre: what the meeting was about, in a few sentences.
 struct SummaryCard: View {
     let meeting: Meeting
     let recorder: MeetingRecorder
+    /// Whether there's anything to summarise (in a combined meeting, in any of its parts).
+    let hasSpeech: Bool
     @ObservedObject private var settings = AppSettings.shared
     @State private var copied = false
 
@@ -897,7 +1241,7 @@ struct SummaryCard: View {
                 }
             }
             .shimmer()
-        } else if meeting.turns.isEmpty {
+        } else if !hasSpeech {
             Text("There's no speech in this recording to summarise.").foregroundStyle(.secondary)
         } else if Keychain.read(settings.prefs.provider.rawValue) == nil {
             HStack(spacing: 14) {
@@ -1179,6 +1523,8 @@ struct TurnRow: View {
 /// The floating player at the bottom of a meeting: play/pause, where you are, and a scrubber.
 struct PlayerCapsule: View {
     @ObservedObject var playback: Playback
+    /// e.g. "Part 2", when a combined meeting's part is loaded.
+    var caption: String? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -1192,6 +1538,9 @@ struct PlayerCapsule: View {
                     .shadow(color: .accentColor.opacity(0.35), radius: 6, y: 2)
             }
             .buttonStyle(PressableStyle())
+            if let caption {
+                Text(caption).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).fixedSize()
+            }
             Text(clock(playback.time)).font(.system(size: 11.5).monospacedDigit()).foregroundStyle(.secondary)
                 .frame(width: 42)
             Slider(value: Binding(get: { playback.time }, set: { playback.seek(to: $0) }), in: 0 ... max(playback.duration, 1))
@@ -1214,12 +1563,16 @@ final class Playback: ObservableObject {
     @Published private(set) var playing = false
     @Published private(set) var time: Double = 0
     @Published private(set) var duration: Double = 0
+    /// The meeting whose recording is loaded (in a combined meeting, one of its parts).
+    @Published private(set) var loaded: UUID?
     private var players: [AVAudioPlayer] = []
     private var timer: Timer?
 
-    func load(_ meeting: Meeting) {
+    func load(_ meeting: Meeting?) {
         pause()
-        players = [meeting.micFile, meeting.callFile]
+        time = 0
+        loaded = meeting?.id
+        players = (meeting.map { [$0.micFile, $0.callFile] } ?? [])
             .filter { FileManager.default.fileExists(atPath: $0.path) }
             .compactMap { try? AVAudioPlayer(contentsOf: $0) }
         players.forEach { $0.prepareToPlay() }

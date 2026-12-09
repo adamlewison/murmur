@@ -45,7 +45,9 @@ Start a meeting, have it, press Stop. Murmur gives you:
 - 📝 **The whole conversation**, with each speaker labelled.
 - 🏷️ **A good title** that says what it was actually about.
 - ✨ **A short summary**: what mattered, what was agreed, who's doing what.
-- 📋 **Copy for Claude**: the summary and the full transcript as Markdown, ready to paste into Claude Code (⇧⌘C).
+- ✍️ **Your own notes**: jot things down beside the live transcript, or afterwards. The summary takes them into account.
+- 🧩 **Combine meetings**: a meeting that carried on later becomes **one meeting in parts** (Part 1, Part 2…). Each part keeps its own transcript and recording, and you can separate them again.
+- 📋 **Copy for Claude**: the summary, your notes and the full transcript as Markdown, ready to paste into Claude Code (⇧⌘C).
 - ▶️ **Click any line** to hear that moment again.
 
 </td>
@@ -176,9 +178,9 @@ open "murmur://meeting/open"                # the latest meeting
 
 ## 🤖 Let Claude read your meetings (MCP)
 
-Murmur includes an [MCP](https://modelcontextprotocol.io) server, so Claude can look through your meetings and notes itself:
+Murmur includes an [MCP](https://modelcontextprotocol.io) server, so Claude can work with your meetings and notes itself:
 *"What did we agree about the launch date last week?"*, *"Find every call where pricing came up"*,
-*"Turn Tuesday's meeting into a plan"*.
+*"Add the next steps to my notes on Tuesday's meeting"*, *"Combine this morning's two calls with the agency"*.
 
 **Claude Code** (all your projects):
 
@@ -196,9 +198,14 @@ claude mcp add murmur --scope user -- ~/Applications/Murmur.app/Contents/MacOS/M
 |---|---|
 | 🔎 `search_meetings` | Find words across every title, summary and transcript, and see the lines that matched, with who said them and when |
 | 📅 `list_meetings` | Browse by date range, kind (call, room, notes to self) or words in the title or summary |
-| 📖 `get_meeting` | Read one meeting in full: summary and the whole transcript (or `latest`) |
+| 📖 `get_meeting` | Read one meeting in full: summary, your notes and the whole transcript, part by part (or `latest`) |
+| ✍️ `write_notes` | Write or add to your notes on a meeting (or on one part) |
+| 🏷️ `rename_meeting` | Give a meeting a better title |
+| 🧩 `combine_meetings` | Combine meetings into one with a part for each. Murmur then writes a title and summary of the whole |
+| ✂️ `separate_meeting` | Split a combined meeting back into its parts |
 
-It's **read-only**. It reads the files on your Mac and never changes a meeting or touches one that's recording.
+Changes appear in the Murmur window straight away. Claude can't touch a meeting while it's being recorded or written up,
+and nothing it does deletes a recording: combining only groups meetings, and separating undoes it.
 
 ## 🗂️ Where your things live
 
@@ -211,7 +218,7 @@ Murmur/
 ├── history.json          🕰️ your last 500 dictations
 ├── Speaker models/       👥 voice models (downloaded once)
 └── Meetings/<id>/
-    ├── meeting.json      📝 title, summary, speakers, transcript
+    ├── meeting.json      📝 title, summary, your notes, speakers, transcript (or, if combined, its parts)
     ├── mic.wav           🎙️ your microphone
     └── call.wav          🔊 the call (calls only)
 ```
@@ -226,7 +233,8 @@ The speech server's log is at `~/Library/Logs/Murmur-whisper.log`.
 Contributions are very welcome, from typo fixes to whole new features! 💜
 
 1. 🍴 **Fork** the repo and create a branch: `git checkout -b my-idea`
-2. 🔨 **Build and run** with `./update.sh`, and use your change for real for a bit
+2. 🔨 **Build and run** with `./update.sh`, and use your change for real for a bit.
+   To try something on a copy of your data, point Murmur at another folder: `MURMUR_DATA=/tmp/murmur-test .build/release/Murmur --mcp`
 3. ✅ **Check** that dictation and a short meeting still work end to end
 4. 📬 **Open a pull request** saying what changed and why, with a screenshot if it's something you can see
 

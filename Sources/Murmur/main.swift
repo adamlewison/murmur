@@ -97,6 +97,14 @@ final class App: NSObject, NSApplicationDelegate {
         terminationSignal.resume()
 
         buildMainMenu()
+        // Claude changed a meeting through `Murmur --mcp`: show it, and write a summary if it asked for one.
+        DistributedNotificationCenter.default().addObserver(forName: MeetingFiles.changed, object: nil, queue: .main) { note in
+            let summarise = (note.object as? String).flatMap(UUID.init(uuidString:))
+            MainActor.assumeIsolated {
+                MeetingStore.shared.reload()
+                if let summarise { Task { await MeetingRecorder.shared.rewriteNotes(summarise) } }
+            }
+        }
         // Opened by you: show the window. Started at login, or restarted by update.sh: stay out of the way.
         let event = NSAppleEventManager.shared().currentAppleEvent
         let atLogin = event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem

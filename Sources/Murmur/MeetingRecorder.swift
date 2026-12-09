@@ -41,6 +41,8 @@ final class LiveMeeting: ObservableObject {
     /// True once anything was heard from the call; still false after a while means the tap hears nothing.
     @Published fileprivate(set) var heardCall = false
     @Published fileprivate(set) var stopping = false
+    /// What you're writing down while it records; kept as the meeting's own notes.
+    @Published var notes = ""
 
     init(id: UUID, kind: MeetingKind, title: String) {
         self.id = id
@@ -137,6 +139,7 @@ final class MeetingRecorder: ObservableObject {
                     $0.title = session.title
                     $0.titleFromUser = true
                 }
+                $0.yourNotes = session.notes.isEmpty ? nil : session.notes
                 $0.stage = .transcribing
             }
             while transcribing || !queue.isEmpty { try? await Task.sleep(nanoseconds: 100_000_000) }
@@ -153,6 +156,7 @@ final class MeetingRecorder: ObservableObject {
         tracks.forEach { $0.stopNow() }
         store.update(session.id) {
             $0.duration = Date().timeIntervalSince(session.started)
+            $0.yourNotes = session.notes.isEmpty ? nil : session.notes
             $0.stage = .interrupted
         }
         tracks = []
@@ -284,14 +288,14 @@ final class MeetingRecorder: ObservableObject {
         if given == nil {
             [meeting.micFile, meeting.callFile].forEach(WAV.repair) // in case Murmur was stopped mid-recording
             meeting.stage = .transcribing
-            store.save(meeting)
+            saveKeepingEdits(&meeting)
             context = [:]
             pieces = await transcribeFiles(of: meeting)
             if meeting.duration == 0 { meeting.duration = WAV.duration(meeting.micFile) }
         }
 
         meeting.stage = .speakers
-        store.save(meeting)
+        saveKeepingEdits(&meeting)
         do {
             pieces = try await findSpeakers(in: pieces, of: &meeting)
         } catch SpeakerError.couldNotRun(let error, let labelled) {
@@ -302,12 +306,27 @@ final class MeetingRecorder: ObservableObject {
         }
         meeting.turns = turns(from: pieces)
         meeting.stage = .notes
-        store.save(meeting)
+        saveKeepingEdits(&meeting)
 
         await writeNotes(&meeting)
         meeting.stage = .ready
-        store.save(meeting)
+        saveKeepingEdits(&meeting)
         onFinished?(meeting)
+    }
+
+    /// Saves a meeting this was working on, keeping what you changed meanwhile: your notes, and the title
+    /// if you've renamed it (the work holds an older copy, across minutes of transcribing and summarising).
+    private func saveKeepingEdits(_ meeting: inout Meeting) {
+        if let current = store.meeting(meeting.id) {
+            meeting.yourNotes = current.yourNotes
+            meeting.partOf = current.partOf
+            meeting.parts = current.parts
+            if current.titleFromUser {
+                meeting.title = current.title
+                meeting.titleFromUser = true
+            }
+        }
+        store.save(meeting)
     }
 
     /// Writes (or rewrites) the notes, when there's an AI key. Keeps the title if you've changed it.
@@ -315,20 +334,23 @@ final class MeetingRecorder: ObservableObject {
         guard var meeting = store.meeting(id) else { return }
         meeting.problem = nil
         meeting.stage = .notes
-        store.save(meeting)
+        saveKeepingEdits(&meeting)
         await writeNotes(&meeting)
         meeting.stage = .ready
-        store.save(meeting)
+        saveKeepingEdits(&meeting)
     }
 
     private func writeNotes(_ meeting: inout Meeting) async {
         let prefs = AppSettings.shared.prefs
-        guard prefs.meetingNotes, !meeting.turns.isEmpty, Keychain.read(prefs.provider.rawValue) != nil else { return }
+        // A combined meeting is summarised from all its parts, one after another.
+        let source = meeting.isCombined ? meeting.flattened(parts: store.parts(of: meeting)) : meeting
+        guard prefs.meetingNotes, source.turns.contains(where: { $0.speaker != Meeting.partMarker }),
+              Keychain.read(prefs.provider.rawValue) != nil else { return }
         do {
-            let written = try await NotesWriter.write(meeting, prefs: prefs, vocabulary: readVocabulary())
+            let written = try await NotesWriter.write(source, prefs: prefs, vocabulary: readVocabulary())
             meeting.notes = written.notes
             if !meeting.titleFromUser { meeting.title = written.title }
-            let voicesFound = meeting.problem?.contains("voices apart") != true
+            let voicesFound = !meeting.isCombined && meeting.problem?.contains("voices apart") != true
             for (id, name) in written.names where voicesFound {
                 if let i = meeting.speakers.firstIndex(where: { $0.id == id }), meeting.speakers[i].name.hasPrefix("Speaker") {
                     meeting.speakers[i].suggestion = name

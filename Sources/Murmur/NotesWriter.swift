@@ -15,7 +15,8 @@ enum NotesWriter {
     static func write(_ meeting: Meeting, prefs: Preferences, vocabulary: [String]) async throws -> Written {
         let reply = try await Tidier.complete(
             system: instructions(for: meeting, prefs: prefs, vocabulary: vocabulary),
-            user: "<transcript>\n\(transcript(of: meeting))\n</transcript>",
+            user: "<transcript>\n\(transcript(of: meeting))\n</transcript>"
+                + (meeting.writtenNotes.isEmpty ? "" : "\n\n<their_notes>\n\(meeting.writtenNotes)\n</their_notes>"),
             prefs: prefs, schema: schema, maxTokens: 4000, thorough: true, timeout: 180
         )
         guard let data = reply.data(using: .utf8),
@@ -38,7 +39,8 @@ enum NotesWriter {
     /// "[01:15] Priya: …" per turn; no names for notes to self.
     static func transcript(of meeting: Meeting) -> String {
         meeting.turns.map { turn in
-            meeting.kind == .solo ? "[\(clock(turn.start))] \(turn.text)" : "[\(clock(turn.start))] \(meeting.name(of: turn.speaker)): \(turn.text)"
+            if turn.speaker == Meeting.partMarker { return "\n--- \(turn.text) ---" }
+            return meeting.kind == .solo ? "[\(clock(turn.start))] \(turn.text)" : "[\(clock(turn.start))] \(meeting.name(of: turn.speaker)): \(turn.text)"
         }
         .joined(separator: "\n")
     }
@@ -75,6 +77,19 @@ enum NotesWriter {
         """)
         if meeting.title != meeting.kind.defaultTitle(at: meeting.started) {
             lines.append("It's currently called \"\(meeting.title)\". Use that only as a hint; the title should still say what was actually discussed.")
+        }
+        if meeting.turns.contains(where: { $0.speaker == Meeting.partMarker }) {
+            lines.append("""
+            It was recorded in parts, marked "--- Part 1: … ---" in the transcript: one meeting continued \
+            later, or several conversations about the same thing. Title and summarise the whole, not part by part.
+            """)
+        }
+        if !meeting.writtenNotes.isEmpty {
+            lines.append("""
+            Under <their_notes> is what they wrote down themselves. Treat it as reliable: it shows what \
+            mattered to them and may give context the conversation doesn't. Don't copy it out; the summary \
+            still tells what was said.
+            """)
         }
         let unnamed = meeting.speakers.filter { !$0.isYou && $0.name.hasPrefix("Speaker") }.map(\.name)
         if meeting.kind != .solo, !unnamed.isEmpty {
