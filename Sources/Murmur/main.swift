@@ -5,6 +5,7 @@
 // speakers and AI-written notes (Meeting*.swift, SpeakerFinder.swift, NotesWriter.swift).
 //
 // Test mode, no microphone or permissions needed:
+//   Murmur --mcp   (an MCP server so Claude can read your meetings; see MCPServer.swift)
 //   Murmur --transcribe clip.wav [--model ggml-large-v3-turbo-q5_0.bin]   (every installed model when --model is left out)
 // Links, for Shortcuts, Raycast or testing (open "murmur://…"):
 //   murmur://meeting/start?kind=call|room|solo   murmur://meeting/stop   murmur://meetings
@@ -516,6 +517,7 @@ func runTranscribeTest(file: URL, modelFile: String?) async {
 
 MainActor.assumeIsolated {
     let args = CommandLine.arguments
+    if args.contains("--mcp") { MCPServer.run() } // Claude reading your meetings: see MCPServer.swift
     if let i = args.firstIndex(of: "--transcribe"), i + 1 < args.count {
         let model = args.firstIndex(of: "--model").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
         Task {

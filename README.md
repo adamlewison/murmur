@@ -174,6 +174,32 @@ open "murmur://meeting/import?kind=room&path=/path/to/memo.m4a"
 open "murmur://meeting/open"                # the latest meeting
 ```
 
+## 🤖 Let Claude read your meetings (MCP)
+
+Murmur includes an [MCP](https://modelcontextprotocol.io) server, so Claude can look through your meetings and notes itself:
+*"What did we agree about the launch date last week?"*, *"Find every call where pricing came up"*,
+*"Turn Tuesday's meeting into a plan"*.
+
+**Claude Code** (all your projects):
+
+```sh
+claude mcp add murmur --scope user -- ~/Applications/Murmur.app/Contents/MacOS/Murmur --mcp
+```
+
+**Claude Desktop**: add this to `~/Library/Application Support/Claude/claude_desktop_config.json`, with your home folder in the path:
+
+```json
+{ "mcpServers": { "murmur": { "command": "/Users/you/Applications/Murmur.app/Contents/MacOS/Murmur", "args": ["--mcp"] } } }
+```
+
+| Tool | What Claude can do |
+|---|---|
+| 🔎 `search_meetings` | Find words across every title, summary and transcript, and see the lines that matched, with who said them and when |
+| 📅 `list_meetings` | Browse by date range, kind (call, room, notes to self) or words in the title or summary |
+| 📖 `get_meeting` | Read one meeting in full: summary and the whole transcript (or `latest`) |
+
+It's **read-only**. It reads the files on your Mac and never changes a meeting or touches one that's recording.
+
 ## 🗂️ Where your things live
 
 Everything stays in `~/Library/Application Support/Murmur/`:
@@ -228,6 +254,7 @@ Found a bug? [Open an issue](https://github.com/adamlewison/murmur/issues) with 
 | `SpeakerFinder.swift` | Telling voices apart |
 | `NotesWriter.swift` | The title and summary |
 | `MeetingsPane.swift` · `MeetingBar.swift` | The meetings screens and the floating bar |
+| `MCPServer.swift` | The MCP server Claude uses to read meetings (`Murmur --mcp`) |
 | `Design.swift` · `Window.swift` | Shared look and the main window |
 
 ---
