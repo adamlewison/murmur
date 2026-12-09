@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>local.murmur</string>
+	<key>CFBundleName</key><string>Murmur</string>
+	<key>CFBundleExecutable</key><string>Murmur</string>
+	<key>CFBundleIconFile</key><string>Murmur</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>0.3</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>LSMinimumSystemVersion</key><string>15.0</string>
+	<key>NSMicrophoneUsageDescription</key><string>Murmur listens while you hold right Option, to type what you say, and while you record a meeting.</string>
+	<key>NSAudioCaptureUsageDescription</key><string>Murmur records the sound of your calls (Teams, Zoom, Meet…) when you start a meeting, to transcribe what the other side says.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key><string>local.murmur</string>
+			<key>CFBundleURLSchemes</key><array><string>murmur</string></array>
+		</dict>
+	</array>
+</dict>
+</plist>
