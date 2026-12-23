@@ -26,6 +26,13 @@ enum MurmurError: LocalizedError {
     }
 }
 
+/// A word, or a piece of one, as Whisper wrote it: " Bid" then "food", or " time" then ".". A new word
+/// starts with a space. `time` is when it was said, in seconds from the start of the clip.
+struct TimedWord {
+    let text: String
+    let time: Double
+}
+
 /// Turns a recording into text. One engine is loaded at a time.
 @MainActor
 protocol Engine: AnyObject {
@@ -33,9 +40,8 @@ protocol Engine: AnyObject {
     func prepare() async throws
     /// Transcribes a 16 kHz mono WAV, nudging spelling towards `vocabulary` (["Murmur", "Kubernetes"]).
     func transcribe(_ audio: URL, vocabulary: [String]) async throws -> String
-    /// Transcribes WAV bytes. `prompt` is text Whisper treats as what came just before: names to spell,
-    /// and in a meeting the last few sentences, so a sentence split across two clips reads on.
-    func transcribe(wav: Data, prompt: String) async throws -> String
+    /// Transcribes one clip of a meeting (a 16 kHz mono WAV, up to 30 s), with when each word was said.
+    func words(in wav: Data, vocabulary: [String]) async throws -> [TimedWord]
     /// Frees the model's memory (and stops whisper-server).
     func unload()
 }
@@ -67,7 +73,7 @@ final class WhisperEngine: Engine {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: binary)
             p.arguments = ["--model", model.path, "--host", "127.0.0.1", "--port", String(Self.port),
-                           "--language", "en", "--no-timestamps"]
+                           "--language", "en", "--no-timestamps"] + alignment
             FileManager.default.createFile(atPath: Paths.serverLog.path, contents: nil)
             let log = try? FileHandle(forWritingTo: Paths.serverLog)
             p.standardOutput = log
@@ -83,15 +89,49 @@ final class WhisperEngine: Engine {
     }
 
     func transcribe(_ audio: URL, vocabulary: [String]) async throws -> String {
-        let prompt = vocabulary.isEmpty ? "" : vocabulary.joined(separator: ", ") + "."
-        return try await transcribe(wav: try Data(contentsOf: audio), prompt: prompt)
+        let data = try await infer(try Data(contentsOf: audio), vocabulary: vocabulary, fields: [("response_format", "text")])
+        return String(decoding: data, as: UTF8.self)
     }
 
-    func transcribe(wav: Data, prompt: String) async throws -> String {
+    func words(in wav: Data, vocabulary: [String]) async throws -> [TimedWord] {
+        struct Answer: Decodable {
+            struct Segment: Decodable { let words: [Word]? }
+            struct Word: Decodable { let word: String; let start: Double; let t_dtw: Int? }
+            let segments: [Segment]
+        }
+        guard let data = try? await infer(wav, vocabulary: vocabulary, fields: [("response_format", "verbose_json"), ("no_timestamps", "false")]),
+              // Whisper can split one character across two words, which isn't valid UTF-8 until it's repaired.
+              let answer = try? JSONDecoder().decode(Answer.self, from: Data(String(decoding: data, as: UTF8.self).utf8)) else {
+            // No times to be had: keep what was said, as one line, rather than lose the clip.
+            let text = try await infer(wav, vocabulary: vocabulary, fields: [("response_format", "text")])
+            return [TimedWord(text: String(decoding: text, as: UTF8.self), time: 0)]
+        }
+        // Aligned times (t_dtw, in hundredths of a second) stay right across pauses; `start` can be seconds out.
+        return answer.segments.flatMap { $0.words ?? [] }.map { word in
+            let aligned = word.t_dtw.flatMap { $0 >= 0 ? Double($0) / 100 : nil }
+            return TimedWord(text: word.word, time: aligned ?? word.start)
+        }
+    }
+
+    /// Switches on Whisper's word alignment, which needs to know the model, e.g. "large.v3.turbo" for
+    /// ggml-large-v3-turbo-q5_0.bin. Empty for a model it doesn't know; word times are then rougher.
+    private var alignment: [String] {
+        let name = model.deletingPathExtension().lastPathComponent
+            .replacingOccurrences(of: "ggml-", with: "")
+            .replacingOccurrences(of: #"-q\d.*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "-", with: ".")
+        let known = ["tiny", "tiny.en", "base", "base.en", "small", "small.en", "medium", "medium.en",
+                     "large.v1", "large.v2", "large.v3", "large.v3.turbo"]
+        return known.contains(name) ? ["--dtw", name, "--no-flash-attn"] : []
+    }
+
+    /// Sends a WAV to whisper-server. The vocabulary goes in the prompt, which nudges its spelling.
+    private func infer(_ wav: Data, vocabulary: [String], fields: [(String, String)]) async throws -> Data {
         try await prepare()
+        let prompt = vocabulary.isEmpty ? "" : vocabulary.joined(separator: ", ") + "."
         let boundary = "murmur-\(UUID().uuidString)"
         var body = Data()
-        for (name, value) in [("response_format", "text"), ("temperature", "0"), ("prompt", prompt)] {
+        for (name, value) in fields + [("temperature", "0"), ("prompt", prompt)] {
             body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
         }
         body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))
@@ -105,7 +145,7 @@ final class WhisperEngine: Engine {
         let (data, response) = try await URLSession.shared.upload(for: request, from: body)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard code == 200 else { throw MurmurError.badResponse(code) }
-        return String(decoding: data, as: UTF8.self)
+        return data
     }
 
     func unload() {

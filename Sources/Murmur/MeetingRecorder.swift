@@ -1,12 +1,12 @@
 // Recording a meeting and turning it into a transcript with speakers, then notes.
 //
 // While recording, each track (your microphone; for calls also the call's sound) is saved to a WAV
-// and cut into utterances at pauses, and each utterance is transcribed as soon as it ends, so the
-// transcript appears live and is nearly done when you stop. Then:
-//   1. speakers: the speaker finder tells the voices apart (the call's, or the room's), and any
-//      utterance spanning two voices is split there and transcribed again;
+// and cut into utterances of 15 to 28 s, and each utterance is transcribed as soon as it ends into
+// timed sentences, so the transcript appears live and is nearly done when you stop. Then:
+//   1. speakers: the speaker finder tells the voices apart (the call's, or the room's), and each
+//      sentence goes to whoever was speaking when it was said;
 //   2. on calls, lines your microphone caught from your speakers (the other side's echo) are dropped;
-//   3. utterances become turns, and the AI writes the notes.
+//   3. sentences become turns, and the AI writes the notes.
 
 import AppKit
 import AVFoundation
@@ -14,7 +14,7 @@ import Combine
 
 enum Track: String, Codable { case mic, call }
 
-/// One transcribed utterance from one track, times in seconds from the start of the meeting.
+/// One transcribed sentence from one track, times in seconds from the start of the meeting.
 struct Piece: Identifiable, Hashable {
     var id = UUID()
     let track: Track
@@ -43,6 +43,18 @@ final class LiveMeeting: ObservableObject {
     @Published fileprivate(set) var stopping = false
     /// What you're writing down while it records; kept as the meeting's own notes.
     @Published var notes = ""
+
+    /// The sentences so far as lines to show: neighbours on one track joined, up to about 15 s a line.
+    var lines: [Piece] {
+        pieces.reduce(into: []) { lines, piece in
+            if let last = lines.last, last.track == piece.track, piece.start - last.end < 2, piece.end - last.start < 15 {
+                lines[lines.count - 1].text += " " + piece.text
+                lines[lines.count - 1].end = piece.end
+            } else {
+                lines.append(piece)
+            }
+        }
+    }
 
     init(id: UUID, kind: MeetingKind, title: String) {
         self.id = id
@@ -77,7 +89,6 @@ final class MeetingRecorder: ObservableObject {
     private var tracks: [TrackRecorder] = []
     private var queue: [(track: Track, utterance: Utterance)] = []
     private var transcribing = false
-    private var context: [Track: String] = [:] // the last words per track, carried into the next clip's prompt
 
     // MARK: Recording
 
@@ -116,7 +127,6 @@ final class MeetingRecorder: ObservableObject {
         }
         prefetchSpeakerModels(for: kind)
         tracks = recorders
-        context = [:]
         store.save(meeting)
         live = session
     }
@@ -188,24 +198,41 @@ final class MeetingRecorder: ObservableObject {
                 transcribing = false
                 pump()
             }
-            guard let text = await transcribe(utterance.samples, track: track) else { return }
-            session.pieces.append(Piece(track: track, start: utterance.startSeconds, end: utterance.endSeconds, text: text))
+            session.pieces += await transcribe(utterance, track: track)
             session.pieces.sort { $0.start < $1.start }
         }
     }
 
-    /// One clip's text, or nil when there was nothing worth keeping (silence, or a Whisper stock phrase).
-    private func transcribe(_ samples: [Float], track: Track) async -> String? {
-        guard let engine = engine() else { return nil }
-        let vocabulary = readVocabulary()
-        var prompt = vocabulary.isEmpty ? "" : vocabulary.joined(separator: ", ") + ". "
-        prompt += context[track] ?? ""
-        guard let raw = try? await engine.transcribe(wav: WAV.encode(samples), prompt: prompt) else { return nil }
-        let text = cleanTranscript(raw)
-        let seconds = Double(samples.count) / meetingSampleRate
-        guard !text.isEmpty, !(seconds < 3 && Self.stockPhrases.contains(text.lowercased())) else { return nil }
-        context[track] = String(((context[track] ?? "") + " " + text).suffix(200))
-        return text
+    /// An utterance's sentences, each with its own time; none when there was nothing worth keeping
+    /// (silence, or a Whisper stock phrase). Each utterance is read afresh: given the text before it,
+    /// Whisper can get stuck repeating it.
+    private func transcribe(_ utterance: Utterance, track: Track) async -> [Piece] {
+        guard let engine = engine(),
+              let words = try? await engine.words(in: WAV.encode(utterance.samples), vocabulary: readVocabulary()) else { return [] }
+        let text = cleanTranscript(words.map(\.text).joined())
+        guard !text.isEmpty, !Self.stockPhrases.contains(text.lowercased()) else { return [] }
+        return sentences(words).compactMap { sentence in
+            let text = cleanTranscript(sentence.map(\.text).joined())
+            guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
+            // A word's time is roughly its middle, so allow a little either side.
+            let start = utterance.startSeconds + max(0, sentence.first!.time - 0.2)
+            let end = min(utterance.endSeconds, utterance.startSeconds + sentence.last!.time + 0.2)
+            return Piece(track: track, start: start, end: max(start + 0.1, end), text: text)
+        }
+    }
+
+    /// Splits words after each full stop, question mark or exclamation mark, and at pauses over a second.
+    private func sentences(_ words: [TimedWord]) -> [[TimedWord]] {
+        var sentences: [[TimedWord]] = []
+        for word in words {
+            // Only a word starting with a space can start a sentence, so "5.50" and "cut-off" stay whole.
+            if let last = sentences.last?.last, !word.text.hasPrefix(" ") || !(".?!…".contains(last.text.last ?? " ") || word.time - last.time > 1) {
+                sentences[sentences.count - 1].append(word)
+            } else {
+                sentences.append([word])
+            }
+        }
+        return sentences
     }
 
     /// What Whisper tends to "hear" in silence or noise.
@@ -289,7 +316,6 @@ final class MeetingRecorder: ObservableObject {
             [meeting.micFile, meeting.callFile].forEach(WAV.repair) // in case Murmur was stopped mid-recording
             meeting.stage = .transcribing
             saveKeepingEdits(&meeting)
-            context = [:]
             pieces = await transcribeFiles(of: meeting)
             if meeting.duration == 0 { meeting.duration = WAV.duration(meeting.micFile) }
         }
@@ -376,9 +402,7 @@ final class MeetingRecorder: ObservableObject {
             if let last = cutter.flush() { utterances.append(last) }
             for (n, utterance) in utterances.enumerated() {
                 progress[meeting.id] = Double(n) / Double(max(1, utterances.count))
-                if let text = await transcribe(utterance.samples, track: track) {
-                    pieces.append(Piece(track: track, start: utterance.startSeconds, end: utterance.endSeconds, text: text))
-                }
+                pieces += await transcribe(utterance, track: track)
             }
         }
         progress[meeting.id] = nil
@@ -411,7 +435,7 @@ final class MeetingRecorder: ObservableObject {
         var failure: Error?
         do {
             let spans = try await SpeakerFinder.voices(in: file)
-            if !spans.isEmpty { assigned = await assign(mine, to: spans, file: file) }
+            if !spans.isEmpty { assigned = assign(mine, to: spans) }
         } catch {
             failure = error
         }
@@ -431,60 +455,22 @@ final class MeetingRecorder: ObservableObject {
         for (n, voice) in order.enumerated() { meeting.speakers.append(Speaker(id: voice, name: "Speaker \(n + 1)")) }
     }
 
-    /// Gives each piece the voice that spoke most of it. A piece where two voices each spoke a fair
-    /// share is split at the change of voice and each part transcribed again.
-    private func assign(_ pieces: [Piece], to spans: [VoiceSpan], file: URL) async -> [Piece] {
+    /// Gives each piece the voice that spoke most of it.
+    private func assign(_ pieces: [Piece], to spans: [VoiceSpan]) -> [Piece] {
         // The speaker finder's labels ("S0", "S3") become "s1", "s2"… in order of first speaking.
         var ids: [String: String] = [:]
         for span in spans where ids[span.voice] == nil { ids[span.voice] = "s\(ids.count + 1)" }
 
-        var result: [Piece] = []
-        for piece in pieces {
-            let inside = spans.compactMap { span -> VoiceSpan? in
-                let start = max(span.start, piece.start), end = min(span.end, piece.end)
-                return end > start ? VoiceSpan(voice: ids[span.voice]!, start: start, end: end) : nil
-            }
+        return pieces.map { piece in
             var share: [String: Double] = [:]
-            for span in inside { share[span.voice, default: 0] += span.end - span.start }
-            let total = share.values.reduce(0, +)
-            guard let main = share.max(by: { $0.value < $1.value }) else {
-                // Nobody heard by the speaker finder: give it to whoever spoke nearest in time.
-                let nearest = spans.min { distance($0, piece) < distance($1, piece) }
-                result.append(withVoice(piece, nearest.flatMap { ids[$0.voice] } ?? "s1"))
-                continue
+            for span in spans {
+                let overlap = min(span.end, piece.end) - max(span.start, piece.start)
+                if overlap > 0 { share[span.voice, default: 0] += overlap }
             }
-            if main.value / total >= 0.8 || piece.end - piece.start < 3 {
-                result.append(withVoice(piece, main.key))
-                continue
-            }
-            let parts = await split(piece, at: inside, file: file)
-            result += parts.isEmpty ? [withVoice(piece, main.key)] : parts
+            // Nobody heard by the speaker finder: give it to whoever spoke nearest in time.
+            let voice = share.max { $0.value < $1.value }?.key ?? spans.min { distance($0, piece) < distance($1, piece) }?.voice
+            return withVoice(piece, voice.flatMap { ids[$0] } ?? "s1")
         }
-        return result
-    }
-
-    /// The piece cut where the voice changes, each part (at least 0.8 s) transcribed again.
-    private func split(_ piece: Piece, at spans: [VoiceSpan], file: URL) async -> [Piece] {
-        var runs: [VoiceSpan] = []
-        for span in spans.sorted(by: { $0.start < $1.start }) {
-            if let last = runs.last, last.voice == span.voice, span.start - last.end < 0.5 {
-                runs[runs.count - 1] = VoiceSpan(voice: last.voice, start: last.start, end: max(last.end, span.end))
-            } else if let last = runs.last, span.end <= last.end {
-                continue // overlapping speech inside the previous run
-            } else {
-                runs.append(span)
-            }
-        }
-        runs = runs.filter { $0.end - $0.start >= 0.8 }
-        guard runs.count > 1 else { return [] }
-        var parts: [Piece] = []
-        for run in runs {
-            let samples = WAV.read(file, from: run.start - 0.15, to: run.end + 0.15)
-            if let text = await transcribe(samples, track: piece.track) {
-                parts.append(Piece(track: piece.track, start: run.start, end: run.end, text: text, voice: run.voice))
-            }
-        }
-        return parts
     }
 
     private func withVoice(_ piece: Piece, _ voice: String) -> Piece {

@@ -195,11 +195,14 @@ struct Utterance {
     var endSeconds: Double { Double(start + samples.count) / meetingSampleRate }
 }
 
-/// Cuts a stream of 16 kHz samples into utterances at pauses, by loudness against the room's own noise.
-/// An utterance ends after 0.6 s of quiet (0.25 s once it's 12 s long), and never runs past 25 s.
+/// Cuts a stream of 16 kHz samples into utterances of 15 to 28 s, by loudness against the room's own noise.
+/// Whisper reads 30 s at a time and needs the words around a word to get it right, so short clips read badly.
+/// Past 15 s an utterance ends at 1 s of quiet; at 28 s it's cut at its quietest moment since 15 s.
 final class UtteranceCutter {
     private static let frameLength = 480 // 30 ms
     private static let preroll = 10 // frames kept from before speech starts (300 ms)
+    private static let shortest = 500 // frames (15 s)
+    private static let longest = 933 // frames (28 s)
 
     private var pending: [Float] = []
     private var position = 0 // samples consumed so far
@@ -263,21 +266,19 @@ final class UtteranceCutter {
         } else {
             quietFrames += 1
         }
-        let seconds = Double(current.count) / meetingSampleRate
-        if quietFrames >= 20 || (seconds > 12 && quietFrames >= 8) {
+        if frameLoudness.count >= Self.shortest, quietFrames >= 33 {
             let keep = current.count - max(0, quietFrames - 7) * Self.frameLength // keep 0.2 s of the pause
             let utterance = speechFrames >= 10 ? Utterance(start: currentStart, samples: Array(current[..<keep])) : nil
             reset()
             return utterance
         }
-        if seconds >= 25 { return cutAtQuietest() }
-        return nil
+        return frameLoudness.count >= Self.longest ? cutAtQuietest() : nil
     }
 
-    /// Splits an over-long utterance at its quietest frame in the last 5 s, carrying the rest on.
+    /// Splits a full-length utterance at its quietest quarter of a second since 15 s, carrying the rest on.
     private func cutAtQuietest() -> Utterance {
-        let searchFrom = max(1, frameLoudness.count - 166)
-        let quietest = (searchFrom ..< frameLoudness.count).min { frameLoudness[$0] < frameLoudness[$1] } ?? frameLoudness.count - 1
+        func loudness(around i: Int) -> Float { frameLoudness[max(0, i - 4) ... min(frameLoudness.count - 1, i + 4)].reduce(0, +) }
+        let quietest = (Self.shortest ..< frameLoudness.count - 4).min { loudness(around: $0) < loudness(around: $1) }!
         let cut = quietest * Self.frameLength
         let utterance = Utterance(start: currentStart, samples: Array(current[..<cut]))
         current = Array(current[cut...])

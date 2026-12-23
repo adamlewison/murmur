@@ -542,11 +542,11 @@ struct LiveTranscript: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     if live.pieces.isEmpty {
-                        Text(live.kind == .solo ? "Start talking. Your words appear here as you go." : "Listening. What's said appears here as people talk.")
+                        Text(live.kind == .solo ? "Start talking. Your words appear here every half a minute or so." : "Listening. What's said appears here every half a minute or so.")
                             .font(.system(size: 14))
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(live.pieces) { piece in
+                    ForEach(live.lines) { piece in
                         LiveLine(piece: piece, kind: live.kind, you: you)
                             .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 12)), removal: .opacity))
                     }
