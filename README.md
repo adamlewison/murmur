@@ -104,7 +104,7 @@ flowchart LR
 | Piece | What it uses |
 |---|---|
 | 🗣️ Speech to text | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`whisper-server`) with `large-v3-turbo`, kept loaded so it never waits |
-| 👥 Telling voices apart | [FluidAudio](https://github.com/FluidInference/FluidAudio)'s speaker diarization, on the Neural Engine (22 MB of models, downloaded once) |
+| 👥 Telling voices apart | NVIDIA's [Nemotron 3 Diarization](https://huggingface.co/FluidInference/nemotron-3-diarization-coreml), run on your Mac through [FluidAudio](https://github.com/FluidInference/FluidAudio): up to 8 people, about a second per meeting (190 MB model, downloaded once) |
 | 🔊 Hearing a call | A macOS Core Audio process tap. No virtual audio driver to install |
 | ✨ Titles, summaries, tidy-up | **Optional.** OpenAI or Anthropic, with your own key, kept in the Keychain. **Only text is ever sent, never audio** |
 | 🎨 The app | SwiftUI and AppKit, one Swift package, no Xcode project |
@@ -174,6 +174,7 @@ open "murmur://meeting/start?kind=call"     # or room, solo
 open "murmur://meeting/stop"
 open "murmur://meeting/import?kind=room&path=/path/to/memo.m4a"
 open "murmur://meeting/open"                # the latest meeting
+open "murmur://meeting/process?id=<id>"     # transcribe a meeting again and find the voices
 ```
 
 ## 🤖 Let Claude read your meetings (MCP)

@@ -119,7 +119,7 @@ final class App: NSObject, NSApplicationDelegate {
         engine?.unload()
     }
 
-    /// murmur:// links: start, stop or import a meeting, or open the Meetings page.
+    /// murmur:// links: start, stop, import or re-run a meeting, or open the Meetings page.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "murmur" {
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -131,6 +131,10 @@ final class App: NSObject, NSApplicationDelegate {
             case "meeting/summarise":
                 if let id = value("id").flatMap(UUID.init(uuidString:)) ?? MeetingStore.shared.meetings.first?.id {
                     Task { await meetings.rewriteNotes(id) }
+                }
+            case "meeting/process": // transcribe again from the recording, find the voices, summarise
+                if let id = value("id").flatMap(UUID.init(uuidString:)) {
+                    Task { await meetings.process(id) }
                 }
             case "meeting/open":
                 MeetingStore.shared.open = value("id").flatMap(UUID.init(uuidString:)) ?? MeetingStore.shared.meetings.first?.id

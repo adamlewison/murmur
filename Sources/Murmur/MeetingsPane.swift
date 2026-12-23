@@ -1520,7 +1520,8 @@ struct TurnRow: View {
     private var color: Color { speakerColor(turn.speaker, in: meeting) }
 }
 
-/// The floating player at the bottom of a meeting: play/pause, where you are, and a scrubber.
+/// The floating player at the bottom of a meeting: play/pause, where you are, the recording's waveform
+/// to scrub along, and its speed.
 struct PlayerCapsule: View {
     @ObservedObject var playback: Playback
     /// e.g. "Part 2", when a combined meeting's part is loaded.
@@ -1530,9 +1531,9 @@ struct PlayerCapsule: View {
         HStack(spacing: 12) {
             Button { playback.playing ? playback.pause() : playback.play(from: nil) } label: {
                 Image(systemName: playback.playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 14, weight: .bold))
                     .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 34, height: 34)
+                    .frame(width: 38, height: 38)
                     .background(Circle().fill(Color.accentColor.gradient))
                     .foregroundStyle(.white)
                     .shadow(color: .accentColor.opacity(0.35), radius: 6, y: 2)
@@ -1541,19 +1542,22 @@ struct PlayerCapsule: View {
             if let caption {
                 Text(caption).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).fixedSize()
             }
-            Text(clock(playback.time)).font(.system(size: 11.5).monospacedDigit()).foregroundStyle(.secondary)
-                .frame(width: 42)
-            Slider(value: Binding(get: { playback.time }, set: { playback.seek(to: $0) }), in: 0 ... max(playback.duration, 1))
-                .controlSize(.small)
+            Text(clock(playback.time)).font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .frame(width: 46, alignment: .trailing)
+            WaveformScrubber(playback: playback)
+                .frame(height: 32)
             Text(clock(playback.duration)).font(.system(size: 11.5).monospacedDigit()).foregroundStyle(.secondary)
-                .frame(width: 42)
+                .frame(width: 46, alignment: .leading)
+            SpeedMenu(playback: playback)
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 18)
-        .frame(width: 500, height: 50)
+        .padding(.leading, 9)
+        .padding(.trailing, 14)
+        .frame(height: 58)
+        .frame(maxWidth: 720)
         .background(Capsule().fill(.regularMaterial))
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.15), radius: 18, y: 6)
+        .padding(.horizontal, 28)
     }
 }
 
@@ -1565,18 +1569,64 @@ final class Playback: ObservableObject {
     @Published private(set) var duration: Double = 0
     /// The meeting whose recording is loaded (in a combined meeting, one of its parts).
     @Published private(set) var loaded: UUID?
+    /// How fast it plays, one of `rates`; remembered for every meeting.
+    @Published private(set) var rate: Float = Playback.savedRate
+    /// The loaded recording's loudness, 20 readings a second (`Loudness.envelope`); nil while it's read.
+    @Published private(set) var envelope: [Float]?
     private var players: [AVAudioPlayer] = []
     private var timer: Timer?
+    private var reading: Task<Void, Never>?
+
+    static let rates: [Float] = [1, 1.25, 1.5, 1.75, 2]
+    private static let rateKey = "playbackRate"
+    private static var savedRate: Float {
+        let saved = UserDefaults.standard.float(forKey: rateKey)
+        return rates.contains(saved) ? saved : 1
+    }
+    /// Envelopes already read, by meeting, with the length they were read at (a recording still
+    /// being made grows), so going back to one draws it at once.
+    private static var envelopes: [UUID: (duration: Double, levels: [Float])] = [:]
+
+    /// Where playback is right now, read from the players (smoother than `time`, for the playhead).
+    var now: Double { players.first?.currentTime ?? time }
 
     func load(_ meeting: Meeting?) {
         pause()
         time = 0
         loaded = meeting?.id
-        players = (meeting.map { [$0.micFile, $0.callFile] } ?? [])
-            .filter { FileManager.default.fileExists(atPath: $0.path) }
-            .compactMap { try? AVAudioPlayer(contentsOf: $0) }
-        players.forEach { $0.prepareToPlay() }
+        let files = (meeting.map { [$0.micFile, $0.callFile] } ?? []).filter { FileManager.default.fileExists(atPath: $0.path) }
+        players = files.compactMap { try? AVAudioPlayer(contentsOf: $0) }
+        players.forEach {
+            $0.enableRate = true // must be set before prepareToPlay
+            $0.rate = rate
+            $0.prepareToPlay()
+        }
         duration = players.map(\.duration).max() ?? 0
+
+        reading?.cancel()
+        let length = duration
+        envelope = meeting.flatMap { Self.envelopes[$0.id] }.flatMap { $0.duration == length ? $0.levels : nil }
+        guard let id = meeting?.id, envelope == nil, !files.isEmpty else { return }
+        reading = Task {
+            let envelope = await Task.detached(priority: .userInitiated) { Loudness.envelope(of: files) }.value
+            guard !Task.isCancelled, loaded == id else { return }
+            Self.envelopes[id] = (length, envelope)
+            self.envelope = envelope
+        }
+    }
+
+    /// Plays at `rate` (e.g. 1.5) from now on, without losing your place or the tracks' step.
+    func setRate(_ rate: Float) {
+        self.rate = rate
+        UserDefaults.standard.set(rate, forKey: Self.rateKey)
+        let wasPlaying = playing
+        let at = now
+        pause()
+        players.forEach {
+            $0.rate = rate
+            $0.currentTime = at
+        }
+        if wasPlaying { play(from: nil) }
     }
 
     func play(from start: Double?) {

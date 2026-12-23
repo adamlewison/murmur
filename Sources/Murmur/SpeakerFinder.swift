@@ -1,6 +1,7 @@
-// Telling voices apart ("who spoke when"), on this Mac's Neural Engine, with FluidAudio's offline
-// pipeline: pyannote finds speech, WeSpeaker fingerprints each voice, VBx groups the fingerprints.
-// Its models (about 30 MB) are downloaded once, the first time a meeting needs them.
+// Telling voices apart ("who spoke when"), on this Mac, with NVIDIA's Nemotron 3 Diarization through
+// FluidAudio. It follows the conversation directly (up to 8 people) rather than grouping voice
+// fingerprints, so it keeps up with quick back-and-forth between people at one microphone.
+// Its model (about 190 MB) is downloaded once, the first time a meeting needs it.
 
 import FluidAudio
 import Foundation
@@ -14,28 +15,23 @@ struct VoiceSpan {
 
 enum SpeakerFinder {
     static let directory = Paths.support.appendingPathComponent("Speaker models", isDirectory: true)
-    @MainActor private static var models: OfflineDiarizerModels?
+    /// The whole-recording profile: the most accurate, and it reads a meeting in about a second.
+    private static let config = Nemotron3Config.offline
 
-    /// Downloads (first time) and loads the models. Safe to call again; cheap once loaded.
-    @MainActor
-    static func prepare() async throws -> OfflineDiarizerModels {
-        if let models { return models }
-        let directory = self.directory
-        let loaded = try await Task.detached { try await OfflineDiarizerModels.load(from: directory) }.value
-        models = loaded
-        return loaded
+    /// Downloads the model if it isn't on this Mac yet, so it's ready when the meeting ends.
+    static func prepare() async throws {
+        _ = try await Nemotron3Models.loadFromHuggingFace(config: config, cacheDirectory: directory)
     }
 
-    /// The voices in a 16 kHz mono WAV, in time order.
-    @MainActor
+    /// The voices in a recording, in time order.
     static func voices(in file: URL) async throws -> [VoiceSpan] {
-        let models = try await prepare()
+        let directory = self.directory, config = self.config
         return try await Task.detached {
-            let manager = OfflineDiarizerManager(config: OfflineDiarizerConfig())
-            manager.initialize(models: models)
-            let result = try await manager.process(file)
-            return result.segments
-                .map { VoiceSpan(voice: $0.speakerId, start: Double($0.startTimeSeconds), end: Double($0.endTimeSeconds)) }
+            let models = try await Nemotron3Models.loadFromHuggingFace(config: config, cacheDirectory: directory)
+            let audio = try AudioConverter().resampleAudioFile(path: file.path)
+            let (probabilities, frames) = try Nemotron3Diarizer(config: config, models: models).processComplete(audio)
+            return Nemotron3Diarizer.segments(probabilities: probabilities, frameCount: frames)
+                .map { VoiceSpan(voice: "S\($0.speakerIndex)", start: Double($0.startSeconds), end: Double($0.endSeconds)) }
                 .sorted { $0.start < $1.start }
         }.value
     }
