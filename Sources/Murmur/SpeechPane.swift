@@ -13,12 +13,7 @@ struct SpeechPane: View {
                     ModelRow(model: model, settings: settings, library: library)
                 }
             } header: {
-                VStack(alignment: .leading, spacing: 18) {
-                    PageHeader(symbol: "waveform", tint: .blue, title: "Speech",
-                               subtitle: "The model that turns your voice into text, right here on your Mac, and the words it should know.")
-                        .pageHeaderInForm()
-                    Text("Speech model")
-                }
+                Text("Speech model")
             } footer: {
                 Label("Runs on your Mac's graphics chip. Your voice never leaves this Mac.", systemImage: "lock.fill")
                     .font(.callout)
@@ -39,9 +34,6 @@ struct SpeechPane: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .ambientGlow([.blue, .cyan, .indigo])
         .onAppear { library.refresh() }
     }
 }
@@ -60,14 +52,13 @@ private struct ModelRow: View {
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: isActive ? "checkmark.circle.fill" : isInstalled ? "circle" : "arrow.down.circle")
                 .font(.title2)
-                .foregroundStyle(isActive ? Color.accentColor : Color.secondary.opacity(isInstalled ? 0.6 : 0.4))
+                .foregroundStyle(isActive ? Color.brand : Color.secondary.opacity(isInstalled ? 0.6 : 0.4))
                 .frame(width: 26)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(model.title).fontWeight(.medium)
-                    if model.recommended { Tag("Recommended", tint: .blue) }
-                    if isActive { Tag("In use", tint: .green) }
+                    if model.recommended { Tag("Recommended", tint: .brand) }
                 }
                 Text(model.summary).font(.callout).foregroundStyle(.secondary)
                 if let progress {
@@ -188,7 +179,7 @@ private struct WordChip: View {
         .padding(.leading, 10)
         .padding(.trailing, 6)
         .padding(.vertical, 4)
-        .background(Capsule().fill(Color.accentColor.opacity(hovering ? 0.16 : 0.1)))
+        .background(Capsule().fill(Color.brand.opacity(hovering ? 0.16 : 0.1)))
         .onHover { hovering = $0 }
     }
 }

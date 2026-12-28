@@ -24,25 +24,26 @@ enum MeetingKind: String, Codable, CaseIterable, Identifiable {
 
     var pitch: String {
         switch self {
-        case .call: "Teams, Zoom, Meet or a phone call on your Mac. Records you and the call."
-        case .room: "Someone at your desk or in the office. Tells your voices apart."
-        case .solo: "Think out loud. Murmur turns it into tidy notes."
+        case .call: "Teams, Zoom, Meet or a phone call. Records you and the other side."
+        case .room: "People around one microphone. Tells the voices apart."
+        case .solo: "Think out loud and get it back written down."
+        }
+    }
+
+    /// Its shortcut in the File menu.
+    var shortcut: String {
+        switch self {
+        case .call: "⌘N"
+        case .room: "⇧⌘N"
+        case .solo: "⌥⌘N"
         }
     }
 
     var symbol: String {
         switch self {
-        case .call: "video.fill"
-        case .room: "person.2.fill"
-        case .solo: "text.bubble.fill"
-        }
-    }
-
-    var tint: Color {
-        switch self {
-        case .call: .blue
-        case .room: .green
-        case .solo: .orange
+        case .call: "video"
+        case .room: "person.2"
+        case .solo: "text.bubble"
         }
     }
 
@@ -117,6 +118,28 @@ struct Meeting: Codable, Identifiable, Hashable {
     var isCombined: Bool { !(parts ?? []).isEmpty }
     /// Your notes, or "" when there are none.
     var writtenNotes: String { yourNotes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+
+    /// Its kind's symbol, or a stack when it's combined.
+    var symbol: String { isCombined ? "rectangle.stack" : kind.symbol }
+
+    /// What it's waiting on, e.g. "Transcribing 40%" or "Unfinished"; nil once it's done.
+    func stageText(progress: Double?) -> String? {
+        switch stage {
+        case .recording: "Recording"
+        case .transcribing: progress.map { "Transcribing \(Int($0 * 100))%" } ?? "Transcribing"
+        case .speakers: "Finding voices"
+        case .notes: "Summarising"
+        case .interrupted: "Unfinished"
+        case .ready: problem == nil ? nil : "Needs a look"
+        }
+    }
+
+    /// What deleting it takes with it.
+    var deleteWarning: String {
+        isCombined
+            ? "Its \(parts?.count ?? 0) parts go too, with their transcripts and recordings. To keep them, separate the parts instead."
+            : "Its summary, your notes, the transcript and the recording are deleted."
+    }
 
     func speaker(_ id: String) -> Speaker? { speakers.first { $0.id == id } }
     func name(of id: String) -> String { speaker(id)?.name ?? "Someone" }

@@ -15,7 +15,7 @@ The speech recognition runs **on your Mac**. Your audio never leaves it.
 ![Local first](https://img.shields.io/badge/audio-stays%20on%20your%20Mac-2EA44F?style=for-the-badge)
 ![MIT](https://img.shields.io/badge/license-MIT-FFB000?style=for-the-badge)
 
-<img src="docs/images/home.png" width="760" alt="The Meetings page: start a call, a meeting in the room, or notes to yourself">
+<img src="docs/images/home.png" width="760" alt="Murmur's window: every meeting in the sidebar, and a page to start a call, a meeting in the room, or notes to yourself">
 
 </div>
 
@@ -34,7 +34,7 @@ Or tap it once to start and again to stop, for longer thoughts.
 - ⚡ Whisper runs warm on your Mac's GPU. A sentence comes back in well under a second.
 - 📖 **Your vocabulary** makes sure names come out spelled your way.
 - 🧹 **Optional AI tidy-up** removes the ums, applies corrections like *"Tuesday, no, Wednesday"*, and writes in the right style for each app.
-- 🕰️ **History** keeps everything you've dictated. **⌃⌥V** pastes the last one again.
+- 🕰️ **Dictations** keeps everything you've dictated. **⌃⌥V** pastes the last one again.
 
 </td>
 <td width="50%" valign="top">
@@ -48,7 +48,8 @@ Start a meeting, have it, press Stop. Murmur gives you:
 - ✍️ **Your own notes**: jot things down beside the live transcript, or afterwards. The summary takes them into account.
 - 🧩 **Combine meetings**: a meeting that carried on later becomes **one meeting in parts** (Part 1, Part 2…). Each part keeps its own transcript and recording, and you can separate them again.
 - 📋 **Copy for Claude**: the summary, your notes and the full transcript as Markdown, ready to paste into Claude Code (⇧⌘C).
-- ▶️ **Click any line** to hear that moment again.
+- 🔎 **Search every meeting** from the sidebar: titles, summaries, notes and everything said.
+- ▶️ **Click any time** in the transcript to hear that moment again. The player shows who was talking when, in each person's colour.
 
 </td>
 </tr>
@@ -61,7 +62,7 @@ Start a meeting, have it, press Stop. Murmur gives you:
 | 💙 | **Call** | Teams, Zoom, Meet, a phone call on your Mac. It records **your microphone and the call's sound** separately, so you're always labelled as you. The echo of the call that your microphone picks up is removed. |
 | 💚 | **In the room** | Someone at your desk, or a meeting in the office. One microphone, several people. Murmur **tells the voices apart**. |
 | 🧡 | **Just me** | Think out loud and get a clean write-up. |
-| 🎧 | **Add a recording** | Drop a **Voice Memo** from your iPhone (or any `.m4a`, `.mp3` or `.wav`) onto the Meetings page. It's transcribed as if you'd recorded it in the app. |
+| 🎧 | **Add a recording** | Drop a **Voice Memo** from your iPhone (or any `.m4a`, `.mp3` or `.wav`) anywhere on the page. It's transcribed as if you'd recorded it in the app. |
 
 <div align="center">
 
@@ -165,6 +166,7 @@ That turns on tidied dictation, plus a title and summary for every meeting. With
 | **⌘O** | Add a recording |
 | **⌘↩** | Stop and summarise |
 | **⇧⌘C** | Copy a meeting for Claude |
+| **⌘F** | Find in a meeting's transcript |
 | **⌘1–5** | Switch pages |
 
 Murmur can also be driven by URL, which is handy for Shortcuts, Raycast or Stream Deck:

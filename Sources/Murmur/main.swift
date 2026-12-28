@@ -35,7 +35,7 @@ final class App: NSObject, NSApplicationDelegate {
     private lazy var meetingBar = MeetingBar(
         stop: { [weak self] in self?.meetings.stop() },
         open: { id in
-            if let id { MeetingStore.shared.open = id }
+            MeetingStore.shared.open = id // nil: the one being recorded
             MurmurWindow.shared.show(.meetings)
         }
     )
@@ -384,7 +384,7 @@ final class App: NSObject, NSApplicationDelegate {
         pasteLast.keyEquivalent = "v"
         pasteLast.keyEquivalentModifierMask = [.control, .option]
         menu.addItem(pasteLast)
-        menu.addItem(item("History…", #selector(showHistory)))
+        menu.addItem(item("Dictations…", #selector(showHistory)))
         let settingsItem = item("Settings…", #selector(showSettings))
         settingsItem.keyEquivalent = ","
         menu.addItem(settingsItem)
@@ -477,11 +477,13 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     @objc private func addRecording() {
-        MeetingStore.shared.open = nil
         MurmurWindow.shared.show(.meetings)
         MeetingStore.shared.importRequested = true
     }
-    @objc private func showMeetings() { MurmurWindow.shared.show(.meetings) }
+    @objc private func showMeetings() {
+        if meetings.live != nil { MeetingStore.shared.open = nil } // “Show” the one being recorded
+        MurmurWindow.shared.show(.meetings)
+    }
     @objc private func stopMeeting() { meetings.stop() }
     @objc private func startMeetingFromMenu(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let kind = MeetingKind(rawValue: raw) { startMeeting(kind) }

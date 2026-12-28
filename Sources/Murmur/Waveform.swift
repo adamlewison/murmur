@@ -55,10 +55,12 @@ enum Loudness {
     }
 }
 
-/// The recording drawn as bars of loudness, across the whole meeting. What has been played is in colour;
-/// hover to see a time, click or drag to go there.
+/// The recording drawn as bars of loudness, across the whole meeting, each in the colour of whoever was
+/// speaking. What has been played is at full strength; hover to see a time, click or drag to go there.
 struct WaveformScrubber: View {
     @ObservedObject var playback: Playback
+    /// Whose turns colour the bars; plain when nil.
+    let meeting: Meeting?
     /// Where the pointer is, in seconds, while it's over the waveform.
     @State private var hovering: Double?
     /// Where the playhead is being dragged to, in seconds.
@@ -70,14 +72,15 @@ struct WaveformScrubber: View {
         GeometryReader { geo in
             let width = geo.size.width
             let bars = playback.envelope.map { Loudness.bars(of: $0, count: max(1, Int(width / pitch))) }
+            let voices = shapes(of: bars ?? [], height: geo.size.height)
             ZStack {
-                if let bars {
+                if bars != nil {
                     TimelineView(.animation(paused: !playback.playing || dragging != nil)) { _ in
-                        waveform(bars, playhead: dragging ?? playback.now)
+                        waveform(voices, playhead: dragging ?? playback.now)
                     }
-                    .transition(.opacity.combined(with: .scale(scale: 0.6, anchor: .center)))
+                    .transition(.opacity)
                 } else {
-                    Capsule().fill(Color.primary.opacity(0.12)).frame(height: 3).shimmer()
+                    Capsule().fill(Color.primary.opacity(0.12)).frame(height: 3)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -110,33 +113,41 @@ struct WaveformScrubber: View {
         }
     }
 
-    private func waveform(_ bars: [CGFloat], playhead: Double) -> some View {
-        Canvas { context, size in
-            let shape = Path { path in
-                let barWidth = pitch - 1.2
-                for (i, height) in bars.enumerated() {
-                    let h = max(2, height * size.height)
-                    path.addRoundedRect(in: CGRect(x: CGFloat(i) * pitch, y: (size.height - h) / 2, width: barWidth, height: h),
-                                        cornerSize: CGSize(width: barWidth / 2, height: barWidth / 2))
-                }
-            }
-            let played = x(of: playhead, width: size.width)
-            let accent = Color.accentColor
+    /// The bars as one shape per colour, so drawing a frame is a handful of fills.
+    private func shapes(of bars: [CGFloat], height: CGFloat) -> [(color: Color, path: Path)] {
+        var paths: [String: Path] = [:]
+        let turns = meeting?.turns ?? []
+        var next = 0
+        let barWidth = pitch - 1.2
+        for (i, level) in bars.enumerated() {
+            let time = (Double(i) + 0.5) / Double(bars.count) * playback.duration
+            while next < turns.count, turns[next].end < time { next += 1 }
+            let speaker = next < turns.count && turns[next].start <= time ? turns[next].speaker : ""
+            let h = max(2, level * height)
+            paths[speaker, default: Path()].addRoundedRect(
+                in: CGRect(x: CGFloat(i) * pitch, y: (height - h) / 2, width: barWidth, height: h),
+                cornerSize: CGSize(width: barWidth / 2, height: barWidth / 2))
+        }
+        return paths.map { speaker, path in
+            (speaker.isEmpty ? .secondary : meeting.map { speakerColor(speaker, in: $0) } ?? .brand, path)
+        }
+    }
 
-            context.fill(shape, with: .color(.primary.opacity(0.2)))
-            // Where a click would take you, lit faintly from the playhead.
-            if let hovering, dragging == nil {
-                let to = x(of: hovering, width: size.width)
-                var ahead = context
-                ahead.clip(to: Path(CGRect(x: min(played, to), y: 0, width: abs(to - played), height: size.height)))
-                ahead.fill(shape, with: .color(accent.opacity(0.32)))
+    private func waveform(_ voices: [(color: Color, path: Path)], playhead: Double) -> some View {
+        Canvas { context, size in
+            let played = x(of: playhead, width: size.width)
+            func draw(from: CGFloat, to: CGFloat, opacity: Double) {
+                var part = context
+                part.clip(to: Path(CGRect(x: from, y: 0, width: max(0, to - from), height: size.height)))
+                for voice in voices { part.fill(voice.path, with: .color(voice.color.opacity(opacity))) }
             }
-            var heard = context
-            heard.clip(to: Path(CGRect(x: 0, y: 0, width: played, height: size.height)))
-            heard.fill(shape, with: .linearGradient(Gradient(colors: [accent.mix(with: .white, by: 0.25), accent, accent.mix(with: .black, by: 0.1)]),
-                                                     startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-            // The playhead.
-            context.fill(Path(roundedRect: CGRect(x: played - 1, y: 0, width: 2, height: size.height), cornerRadius: 1), with: .color(accent))
+            // Where a click would take you is lit a little, from the playhead.
+            let reach = dragging == nil ? hovering.map { x(of: $0, width: size.width) } ?? played : played
+            draw(from: 0, to: min(played, reach), opacity: 1)
+            draw(from: min(played, reach), to: played, opacity: 0.75)
+            draw(from: played, to: max(played, reach), opacity: 0.6)
+            draw(from: max(played, reach), to: size.width, opacity: 0.38)
+            context.fill(Path(roundedRect: CGRect(x: played - 1, y: 0, width: 2, height: size.height), cornerRadius: 1), with: .color(.primary))
         }
     }
 
@@ -199,10 +210,10 @@ private struct SpeedChipStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 11.5, weight: .bold, design: .rounded).monospacedDigit())
-            .foregroundStyle(fast ? Color.accentColor : .secondary)
+            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+            .foregroundStyle(fast ? Color.brand : .secondary)
             .frame(minWidth: 44, minHeight: 24)
-            .background(Capsule().fill(fast ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06)))
+            .background(Capsule().fill(fast ? Color.brand.opacity(0.14) : Color.primary.opacity(0.06)))
             .contentShape(Capsule())
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.6), value: configuration.isPressed)

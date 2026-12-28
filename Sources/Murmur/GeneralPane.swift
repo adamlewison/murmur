@@ -23,10 +23,7 @@ struct GeneralPane: View {
                 ShortcutRow(keys: ["⌃", "⌥", "V"], title: "Paste the last one again",
                             detail: "For when the text landed in the wrong place.")
             } header: {
-                VStack(alignment: .leading, spacing: 18) {
-                    AppHeader().pageHeaderInForm()
-                    Text("Shortcuts")
-                }
+                Text("Shortcuts")
             }
 
             Section("While you talk") {
@@ -64,7 +61,7 @@ struct GeneralPane: View {
                 PermissionRow(title: "Accessibility", detail: "To notice the shortcut and type the text for you.",
                               granted: accessibility, pane: "Privacy_Accessibility")
                 HStack(spacing: 12) {
-                    Image(systemName: "speaker.wave.2.circle.fill").font(.title3).foregroundStyle(.blue)
+                    Image(systemName: "questionmark.circle").font(.title3).foregroundStyle(.secondary)
                     TitledLabel(title: "System Audio Recording",
                                 detail: "To hear the other side of a call. macOS asks the first time you record one.")
                     Spacer()
@@ -83,11 +80,13 @@ struct GeneralPane: View {
                 if let loginError {
                     Text(loginError).font(.callout).foregroundStyle(.red)
                 }
+            } footer: {
+                Text("Murmur \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .ambientGlow([.gray, .blue, .purple])
         .onReceive(recheck) { _ in
             microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
             accessibility = AXIsProcessTrusted()
@@ -139,27 +138,6 @@ private struct PermissionRow: View {
                 Button("Allow…") {
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
                 }
-            }
-        }
-    }
-}
-
-/// Murmur's own icon, name and version, at the top of General.
-struct AppHeader: View {
-    var body: some View {
-        HStack(spacing: 16) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 68, height: 68)
-                .shadow(color: .purple.opacity(0.3), radius: 10, y: 4)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Murmur").font(.system(size: 30, weight: .bold, design: .rounded))
-                Text("Talk instead of typing, in any app, and never take meeting notes again.")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.secondary)
-                Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–")")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.tertiary)
             }
         }
     }

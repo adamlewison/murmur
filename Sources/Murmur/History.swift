@@ -78,9 +78,12 @@ struct HistoryPane: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                PageHeader(symbol: "clock.fill", tint: .orange, title: "History",
-                           subtitle: "Everything you've dictated, kept on this Mac, so nothing is ever lost.")
+            VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Dictations").font(.system(size: 26, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    Text("Everything you've dictated, kept on this Mac. ⌃⌥V pastes the last one again.")
+                        .font(.system(size: 13)).foregroundStyle(.secondary)
+                }
                 if !settings.prefs.keepHistory {
                     ContentUnavailableView {
                         Label("History is off", systemImage: "clock.badge.xmark")
@@ -101,39 +104,32 @@ struct HistoryPane: View {
                         .padding(.top, 30)
                 } else {
                     ForEach(days, id: \.day) { group in
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(dayTitle(group.day))
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.leading, 4)
-                            LazyVStack(spacing: 2) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            SectionTitle(dayTitle(group.day))
+                            LazyVStack(spacing: 0) {
                                 ForEach(group.items) { item in
                                     HistoryRow(item: item, copied: copied == item.id) { copy(item) }
                                         .contextMenu {
                                             Button("Copy") { copy(item) }
                                             if let raw = item.raw { Button("Copy what you said") { copy(raw, id: item.id) } }
                                             Divider()
-                                            Button("Delete", role: .destructive) { withAnimation(.smooth) { history.delete(item) } }
+                                            Button("Delete", role: .destructive) { history.delete(item) }
                                         }
+                                    if item.id != group.items.last?.id { Divider() }
                                 }
                             }
-                            .surface(radius: 16, padding: 6)
                         }
                     }
                 }
             }
-            .padding(.horizontal, 34)
-            .padding(.top, 30)
-            .padding(.bottom, 40)
-            .frame(maxWidth: 940)
-            .frame(maxWidth: .infinity)
+            .pageColumn()
         }
-        .ambientGlow([.orange, .yellow, .pink])
-        .searchable(text: $search, placement: .toolbar, prompt: "Search history")
+        .searchable(text: $search, placement: .toolbar, prompt: "Search dictations")
         .toolbar {
+            ToolbarItem { Spacer() }
             ToolbarItem {
                 Button(role: .destructive) { confirmingClear = true } label: {
-                    Label("Clear history", systemImage: "trash")
+                    Label("Delete all dictations", systemImage: "trash")
                 }
                 .help("Delete every dictation")
                 .disabled(history.items.isEmpty)
@@ -187,8 +183,7 @@ private struct HistoryRow: View {
                     .textSelection(.enabled)
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.purple.opacity(0.07)))
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.04)))
             }
             HStack(spacing: 6) {
                 if let app = item.app {
@@ -198,13 +193,10 @@ private struct HistoryRow: View {
                 }
                 Text(item.date.formatted(date: .omitted, time: .shortened))
                 if item.raw != nil {
-                    Button {
-                        withAnimation(.smooth(duration: 0.25)) { showingOriginal.toggle() }
-                    } label: {
-                        Label(showingOriginal ? "Hide what you said" : "Tidied · show what you said", systemImage: "sparkles")
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.purple)
+                    Text("·")
+                    Button(showingOriginal ? "Hide what you said" : "Tidied, show what you said") { showingOriginal.toggle() }
+                        .buttonStyle(PressableStyle())
+                        .foregroundStyle(Color.brand)
                 }
                 Spacer()
                 Button(action: onCopy) {
@@ -212,16 +204,15 @@ private struct HistoryRow: View {
                         .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(.borderless)
-                .foregroundStyle(copied ? Color.green : Color.accentColor)
+                .foregroundStyle(Color.brand)
                 .opacity(hovering || copied ? 1 : 0)
             }
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hovering ? Color.primary.opacity(0.04) : .clear))
-        .onHover { over in withAnimation(.easeOut(duration: 0.12)) { hovering = over } }
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
     }
 }
 

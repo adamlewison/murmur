@@ -15,16 +15,13 @@ struct TidyPane: View {
         Form {
             Section {
                 Toggle(isOn: $settings.prefs.tidyEnabled) {
-                    TitledLabel(title: "Tidy up what you dictate", detail: "In the style you pick for each app, below. Meetings are summarised with the same AI.")
+                    TitledLabel(title: "Tidy up what you dictate",
+                                detail: "Takes out the ums and false starts, applies your corrections (“Tuesday, no, Wednesday”) and writes in the style you pick for each app. Meetings are summarised with the same AI.")
                 }
                 if settings.prefs.tidyEnabled && !keySaved {
                     Label("Add your \(provider.title) API key below to start.", systemImage: "key")
                         .foregroundStyle(.orange)
                 }
-            } header: {
-                PageHeader(symbol: "sparkles", tint: .purple, title: "Tidy-up",
-                           subtitle: "Takes out the ums and false starts, applies your corrections (“Tuesday, no, Wednesday”), fixes punctuation, and writes in the right style for each app.")
-                    .pageHeaderInForm()
             } footer: {
                 Label("Only the text is sent to \(provider.title), never your audio. If the AI is slow or unavailable, Murmur pastes your words as spoken.",
                       systemImage: "info.circle")
@@ -98,9 +95,6 @@ struct TidyPane: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .ambientGlow([.purple, .pink, .indigo])
     }
 }
 
@@ -118,7 +112,7 @@ private struct ProviderCard: View {
             HStack(spacing: 10) {
                 Image(systemName: provider.symbol)
                     .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                    .foregroundStyle(selected ? Color.brand : .secondary)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(provider.title).fontWeight(.semibold)
@@ -127,17 +121,17 @@ private struct ProviderCard: View {
                 Spacer()
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
-                    .foregroundStyle(selected ? Color.accentColor : Color.secondary.opacity(0.5))
+                    .foregroundStyle(selected ? Color.brand : Color.secondary.opacity(0.5))
             }
             .padding(12)
             .frame(maxWidth: .infinity)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? Color.accentColor.opacity(0.09) : Color.primary.opacity(hovering ? 0.04 : 0))
+                    .fill(selected ? Color.brand.opacity(0.09) : Color.primary.opacity(hovering ? 0.04 : 0))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: selected ? 1.5 : 1)
+                    .strokeBorder(selected ? Color.brand : Color.secondary.opacity(0.25), lineWidth: selected ? 1.5 : 1)
             )
             .contentShape(Rectangle())
         }
@@ -252,7 +246,7 @@ private struct AppStylesList: View {
                 Button {
                     withAnimation { settings.prefs.appStyles.removeAll { $0.bundleID == entry.bundleID } }
                 } label: {
-                    Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                    Image(systemName: "minus.circle.fill").foregroundStyle(Color.secondary)
                 }
                 .buttonStyle(.borderless)
                 .help("Use “Everywhere else” for \(entry.name)")
@@ -336,10 +330,10 @@ private struct TryIt: View {
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
                 Button(action: run) {
-                    Label("Tidy", systemImage: "sparkles")
+                    Text("Tidy")
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.purple)
+                .tint(.brandFill)
                 .disabled(busy || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
@@ -365,9 +359,9 @@ private struct TryIt: View {
                 .padding(10)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.purple.opacity(0.07))
+                        .fill(Color.brand.opacity(0.07))
                 )
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.purple.opacity(0.25)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.brand.opacity(0.25)))
                 .transition(.opacity)
             }
             if let failure {

@@ -7,124 +7,69 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct MeetingsPane: View {
+    @ObservedObject var navigator: Navigator
     @ObservedObject var store: MeetingStore
     @ObservedObject var recorder: MeetingRecorder
 
-    private enum Screen: Hashable { case home, live(UUID), meeting(UUID) }
-
-    private var screen: Screen {
-        if let live = recorder.live { return .live(live.id) }
-        if let id = store.open, store.meeting(id) != nil { return .meeting(id) }
-        return .home
-    }
-
     var body: some View {
-        ZStack {
-            switch screen {
-            case .home:
-                MeetingsHome(store: store, recorder: recorder)
-                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: -24)), removal: .opacity))
-            case .live:
-                if let live = recorder.live {
-                    LiveMeetingView(live: live, recorder: recorder)
-                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
-                }
-            case .meeting(let id):
-                if let meeting = store.meeting(id) {
-                    MeetingDetail(meeting: meeting, store: store, recorder: recorder)
-                        .id(id)
-                        .transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: 36)), removal: .opacity))
-                }
-            }
+        if let meeting = navigator.openMeeting {
+            MeetingDetail(meeting: meeting, store: store, recorder: recorder, find: navigator.search).id(meeting.id)
+        } else if let live = recorder.live {
+            LiveMeetingView(live: live, recorder: recorder)
+        } else {
+            StartPage(navigator: navigator, store: store)
         }
-        .animation(.smooth(duration: 0.42), value: screen)
     }
 }
 
-// MARK: - Home
+// MARK: - Start
 
-struct MeetingsHome: View {
+struct StartPage: View {
+    @ObservedObject var navigator: Navigator
     @ObservedObject var store: MeetingStore
-    @ObservedObject var recorder: MeetingRecorder
     @ObservedObject private var settings = AppSettings.shared
-    @State private var problem: String?
-    @State private var dropping = false
-    @State private var pendingImport: URL?
+
+    private var latest: [Meeting] { Array(store.topLevel.filter { $0.stage != .recording }.prefix(5)) }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
-                PageHeader(symbol: "person.2.wave.2.fill", tint: .red, title: greeting,
-                           subtitle: "Start a meeting and Murmur writes it all down. Or bring in a recording.")
-
-                HStack(spacing: 14) {
-                    ForEach(MeetingKind.allCases) { kind in
-                        StartCard(kind: kind) { start(kind) }
+            VStack(alignment: .leading, spacing: 36) {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(greeting).font(.system(size: 26, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    HStack(spacing: 12) {
+                        ForEach(MeetingKind.allCases) { kind in
+                            StartButton(kind: kind) { navigator.start(kind) }
+                        }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Image(systemName: "waveform").foregroundStyle(.secondary)
+                        Text("Already recorded? Drop a Voice Memo or audio file anywhere here.").foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        Button("Choose File…") { store.importRequested = true }
+                            .buttonStyle(CapsuleButtonStyle(prominent: false, height: 28))
+                            .help("Add a recording (⌘O)")
+                    }
+                    .font(.system(size: 13))
                 }
 
-                ImportDrop(dropping: dropping) { chooseFile() }
-
-                if let problem {
-                    Label(problem, systemImage: "exclamationmark.triangle.fill")
-                        .font(.callout)
-                        .foregroundStyle(.orange)
-                        .transition(.opacity)
-                }
-
-                if store.topLevel.isEmpty {
-                    EmptyMeetings()
+                if latest.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        SectionTitle("Nothing recorded yet")
+                        Text("Your first meeting shows up here and in the sidebar, with its summary, who said what, and the recording.")
+                            .foregroundStyle(.secondary)
+                    }
                 } else {
-                    ForEach(days, id: \.day) { group in
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(dayTitle(group.day))
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.leading, 4)
-                            VStack(spacing: 2) {
-                                ForEach(group.meetings) { meeting in
-                                    MeetingRow(meeting: meeting, progress: recorder.progress[meeting.id]) {
-                                        store.open = meeting.id
-                                    }
-                                    .contextMenu {
-                                        Button("Copy for Claude") { copy(store.markdown(meeting)) }
-                                        Divider()
-                                        Button("Delete", role: .destructive) { withAnimation(.smooth) { store.delete(meeting.id) } }
-                                    }
-                                }
-                            }
-                            .surface(radius: 16, padding: 6)
+                    VStack(alignment: .leading, spacing: 4) {
+                        SectionTitle("Latest").padding(.bottom, 4)
+                        ForEach(latest) { meeting in
+                            LatestRow(meeting: meeting) { store.open = meeting.id }
+                            if meeting.id != latest.last?.id { Divider() }
                         }
                     }
                 }
             }
-            .padding(.horizontal, 34)
-            .padding(.top, 30)
-            .padding(.bottom, 40)
-            .frame(maxWidth: 940)
-            .frame(maxWidth: .infinity)
-        }
-        .ambientGlow([.red, .orange, .pink])
-        .animation(.smooth, value: store.meetings)
-        .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
-            _ = providers.first?.loadObject(ofClass: URL.self) { url, _ in
-                if let url { DispatchQueue.main.async { pendingImport = url } }
-            }
-            return true
-        }
-        .onChange(of: store.importRequested, initial: true) {
-            guard store.importRequested else { return }
-            store.importRequested = false
-            DispatchQueue.main.async { chooseFile() }
-        }
-        .confirmationDialog("Who's talking in this recording?", isPresented: Binding(
-            get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }
-        )) {
-            Button("Several people") { importFile(.room) }
-            Button("Just me") { importFile(.solo) }
-            Button("Cancel", role: .cancel) { pendingImport = nil }
-        } message: {
-            Text("With several people, Murmur tells the voices apart.")
+            .pageColumn()
         }
     }
 
@@ -134,29 +79,123 @@ struct MeetingsHome: View {
         let name = settings.prefs.yourName.trimmingCharacters(in: .whitespaces)
         return name.isEmpty ? part : "\(part), \(name)"
     }
+}
 
-    private var days: [(day: Date, meetings: [Meeting])] {
-        let grouped = Dictionary(grouping: store.topLevel) { Calendar.current.startOfDay(for: $0.started) }
-        return grouped.keys.sorted(by: >).map { ($0, grouped[$0]!.sorted { $0.started > $1.started }) }
+/// Starts recording one kind of meeting.
+private struct StartButton: View {
+    let kind: MeetingKind
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Image(systemName: kind.symbol).font(.system(size: 17, weight: .medium)).foregroundStyle(Color.brand)
+                    Spacer()
+                    Text(kind.shortcut).font(.system(size: 11)).foregroundStyle(.tertiary)
+                }
+                .frame(height: 22)
+                Text(kind.title).font(.system(size: 14, weight: .semibold)).padding(.top, 4)
+                Text(kind.pitch)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .panel(active: hovering)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .onHover { hovering = $0 }
+        .help("Start recording now")
+    }
+}
+
+/// A recent meeting with the start of its summary, so you can catch up without opening it.
+private struct LatestRow: View {
+    let meeting: Meeting
+    let open: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(meeting.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                        .foregroundStyle(hovering ? Color.brand : .primary)
+                    Spacer(minLength: 8)
+                    Text(when).font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit().fixedSize()
+                }
+                if let summary = meeting.notes?.summary, !summary.isEmpty {
+                    Text(summary)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(2)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                } else if let stage = meeting.stageText(progress: nil) {
+                    Text(stage).font(.system(size: 13)).foregroundStyle(meeting.isWorking ? Color.secondary : .orange)
+                }
+            }
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .onHover { hovering = $0 }
     }
 
-    private func dayTitle(_ day: Date) -> String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(day) { return "Today" }
-        if calendar.isDateInYesterday(day) { return "Yesterday" }
-        if let days = calendar.dateComponents([.day], from: day, to: Date()).day, days < 7 {
-            return day.formatted(.dateTime.weekday(.wide))
-        }
-        return day.formatted(.dateTime.weekday(.wide).day().month(.wide))
+    /// e.g. "Today, 10:00", "Sunday, 14:30", "9 Dec, 14:30".
+    private var when: String {
+        let group = MeetingGroup.groups(of: [meeting])[0]
+        let day = group.dated ? meeting.started.formatted(.dateTime.day().month(.abbreviated)) : group.title
+        return "\(day), \(meeting.started.formatted(date: .omitted, time: .shortened))"
     }
+}
 
-    private func start(_ kind: MeetingKind) {
-        do {
-            try recorder.start(kind)
-            problem = nil
-        } catch {
-            withAnimation { problem = error.localizedDescription }
-        }
+/// Adding a recording from a file: by dropping it anywhere on the page, or from File › Add a Recording….
+struct AddRecording: ViewModifier {
+    @ObservedObject var navigator: Navigator
+    @ObservedObject var store: MeetingStore
+    let recorder: MeetingRecorder
+    @State private var dropping = false
+    @State private var chosen: URL?
+
+    func body(content: Content) -> some View {
+        content
+            .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
+                _ = providers.first?.loadObject(ofClass: URL.self) { url, _ in
+                    if let url { DispatchQueue.main.async { chosen = url } }
+                }
+                return true
+            }
+            .overlay {
+                if dropping {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(.regularMaterial)
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.brand, lineWidth: 2))
+                        .overlay(Label("Drop to transcribe it", systemImage: "waveform").font(.system(size: 17, weight: .semibold)))
+                        .padding(12)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onChange(of: store.importRequested, initial: true) {
+                guard store.importRequested else { return }
+                store.importRequested = false
+                DispatchQueue.main.async(execute: chooseFile)
+            }
+            .confirmationDialog("Who's talking in this recording?", isPresented: Binding(
+                get: { chosen != nil }, set: { if !$0 { chosen = nil } }
+            )) {
+                Button("Several People") { add(.room) }
+                Button("Just Me") { add(.solo) }
+                Button("Cancel", role: .cancel) { chosen = nil }
+            } message: {
+                Text("With several people, Murmur tells the voices apart.")
+            }
     }
 
     private func chooseFile() {
@@ -164,216 +203,18 @@ struct MeetingsHome: View {
         panel.allowedContentTypes = [.audio, .mpeg4Movie, .quickTimeMovie]
         panel.message = "Choose a recording: a Voice Memo, .m4a, .mp3 or .wav"
         panel.prompt = "Add"
-        if panel.runModal() == .OK { pendingImport = panel.url }
+        if panel.runModal() == .OK { chosen = panel.url }
     }
 
-    private func importFile(_ kind: MeetingKind) {
-        guard let url = pendingImport else { return }
-        pendingImport = nil
+    private func add(_ kind: MeetingKind) {
+        guard let url = chosen else { return }
+        chosen = nil
         Task {
             do {
-                let id = try await recorder.importRecording(url, kind: kind)
-                problem = nil
-                store.open = id
+                navigator.go(to: .meeting(try await recorder.importRecording(url, kind: kind)))
             } catch {
-                withAnimation { problem = "Couldn't read that recording: \(error.localizedDescription)" }
+                navigator.problem = "Couldn't read that recording: \(error.localizedDescription)"
             }
-        }
-    }
-}
-
-/// A big button to start one kind of meeting. Lifts and glows in its colour under the pointer.
-struct StartCard: View {
-    let kind: MeetingKind
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top) {
-                    GlossyIcon(symbol: kind.symbol, tint: kind.tint, size: 46)
-                        .scaleEffect(hovering ? 1.06 : 1)
-                        .rotationEffect(.degrees(hovering ? -4 : 0))
-                    Spacer()
-                }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(kind.title).font(.system(size: 17, weight: .semibold, design: .rounded))
-                    Text(kind.pitch)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(1.5)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-                HStack(spacing: 6) {
-                    Circle().fill(hovering ? .white : .red).frame(width: 7, height: 7)
-                    Text("Start").font(.system(size: 12, weight: .semibold))
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 26)
-                .foregroundStyle(hovering ? .white : kind.tint)
-                .background(Capsule().fill(hovering ? AnyShapeStyle(kind.tint.gradient) : AnyShapeStyle(kind.tint.opacity(0.12))))
-            }
-            .frame(maxWidth: .infinity, minHeight: 196, alignment: .topLeading)
-            .surface(radius: 18, padding: 18, highlighted: hovering, tint: kind.tint)
-            .offset(y: hovering ? -3 : 0)
-            .contentShape(RoundedRectangle(cornerRadius: 18))
-        }
-        .buttonStyle(PressableStyle())
-        .onHover { over in withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { hovering = over } }
-    }
-}
-
-/// "Add a recording": for Voice Memos and anything recorded elsewhere. Glows when a file is dragged over.
-struct ImportDrop: View {
-    let dropping: Bool
-    let choose: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                Circle().fill(Color.accentColor.opacity(0.12)).frame(width: 40, height: 40)
-                Image(systemName: dropping ? "arrow.down" : "waveform.badge.plus")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.tint)
-                    .contentTransition(.symbolEffect(.replace))
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(dropping ? "Drop it here" : "Add a recording").font(.system(size: 14, weight: .semibold))
-                Text("A Voice Memo from your iPhone, or any audio file. Murmur transcribes it like a meeting.")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Choose File…", action: choose)
-                .buttonStyle(CapsuleButtonStyle(prominent: false))
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(dropping ? Color.accentColor.opacity(0.1) : hovering ? Color.primary.opacity(0.03) : .clear)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(dropping ? Color.accentColor : Color.secondary.opacity(0.35),
-                              style: StrokeStyle(lineWidth: dropping ? 1.6 : 1, dash: [6, 5]))
-        )
-        .scaleEffect(dropping ? 1.01 : 1)
-        .animation(.spring(response: 0.3), value: dropping)
-        .onHover { hovering = $0 }
-    }
-}
-
-struct EmptyMeetings: View {
-    var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "sparkles.rectangle.stack")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text("Your meetings will gather here").font(.system(size: 15, weight: .semibold))
-            Text("Each keeps its summary, the whole conversation and the recording.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 40)
-    }
-}
-
-struct MeetingRow: View {
-    let meeting: Meeting
-    let progress: Double?
-    let open: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: open) {
-            HStack(spacing: 14) {
-                GlossyIcon(symbol: meeting.isCombined ? "rectangle.stack.fill" : meeting.kind.symbol, tint: meeting.kind.tint, size: 38)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(meeting.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                        StageBadge(meeting: meeting, progress: progress)
-                        if let parts = meeting.parts, !parts.isEmpty { Tag("\(parts.count) parts", tint: .indigo) }
-                    }
-                    if let preview {
-                        Text(preview).font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    HStack(spacing: 12) {
-                        Label(meeting.started.formatted(date: .omitted, time: .shortened), systemImage: "clock")
-                        if meeting.duration > 0 { Label(meeting.durationText, systemImage: "timer") }
-                        Label(meeting.kind.title, systemImage: meeting.kind.symbol)
-                    }
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.tertiary)
-                    .labelStyle(TightLabel())
-                }
-                Spacer(minLength: 12)
-                if meeting.kind != .solo, !meeting.speakers.isEmpty {
-                    AvatarStack(people: meeting.speakers.map { ($0.name, speakerColor($0.id, in: meeting)) })
-                }
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.tertiary)
-                    .offset(x: hovering ? 2 : 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 11)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hovering ? Color.primary.opacity(0.05) : .clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressableStyle())
-        .onHover { over in withAnimation(.easeOut(duration: 0.15)) { hovering = over } }
-    }
-
-    /// The summary's first sentence.
-    private var preview: String? {
-        guard let summary = meeting.notes?.summary, !summary.isEmpty else { return nil }
-        let end = summary.firstIndex(where: { ".!?".contains($0) }).map { summary.index(after: $0) } ?? summary.endIndex
-        return String(summary[..<end])
-    }
-}
-
-struct TightLabel: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 4) {
-            configuration.icon.imageScale(.small)
-            configuration.title
-        }
-    }
-}
-
-/// "Transcribing 40%", "Summarising…", "Unfinished"; nothing once it's done.
-struct StageBadge: View {
-    let meeting: Meeting
-    let progress: Double?
-
-    var body: some View {
-        switch meeting.stage {
-        case .ready:
-            if meeting.problem != nil { Tag("Needs a look", tint: .orange) }
-        case .interrupted:
-            Tag("Unfinished", tint: .orange)
-        case .recording:
-            Tag("Recording", tint: .red)
-        default:
-            HStack(spacing: 5) {
-                ProgressView().controlSize(.mini)
-                Text(text).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private var text: String {
-        switch meeting.stage {
-        case .transcribing: progress.map { "Transcribing \(Int($0 * 100))%" } ?? "Transcribing"
-        case .speakers: "Finding voices"
-        case .notes: "Summarising"
-        default: ""
         }
     }
 }
@@ -388,75 +229,61 @@ struct LiveMeetingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 12) {
-                HStack(spacing: 8) {
-                    RecordingDot(size: 9)
-                    Text(live.stopping ? "Finishing up" : "Recording · \(live.kind.title)")
-                        .font(.system(size: 11.5, weight: .bold))
-                        .textCase(.uppercase)
-                        .tracking(1)
-                        .foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 10) {
+                    TextField("Title", text: $live.title)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 22, weight: .semibold))
+                    RecordingDot(size: 10)
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(clock(context.date.timeIntervalSince(live.started)))
+                            .font(.system(size: 22, weight: .regular))
+                            .monospacedDigit()
+                    }
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 26)
-                .background(Capsule().fill(Color.red.opacity(0.1)))
-
-                TextField("Title", text: $live.title)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 22, weight: .semibold, design: .rounded))
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 520)
-
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(clock(context.date.timeIntervalSince(live.started)))
-                        .font(.system(size: 64, weight: .light, design: .rounded))
-                        .monospacedDigit()
-                        .contentTransition(.numericText())
-                        .animation(.smooth, value: Int(context.date.timeIntervalSince(live.started)))
+                VStack(spacing: 6) {
+                    WaveRow(title: live.kind == .call ? settings.prefs.yourName : "Microphone", history: live.micHistory, tint: .brand)
+                    if live.kind == .call { WaveRow(title: "The call", history: live.callHistory, tint: .theCall) }
                 }
-
-                VStack(spacing: 10) {
-                    WaveRow(title: live.kind == .call ? settings.prefs.yourName : "Microphone", history: live.micHistory, tint: .blue)
-                    if live.kind == .call { WaveRow(title: "The call", history: live.callHistory, tint: .purple) }
-                }
-                .frame(maxWidth: 560)
-                .padding(.top, 4)
-
-                if live.kind == .call { CallAudioHint(live: live).frame(maxWidth: 620) }
             }
-            .padding(.top, 30)
-            .padding(.horizontal, 34)
+            .padding(.horizontal, 28)
+            .padding(.top, 8)
+            .padding(.bottom, 18)
+            if live.kind == .call { CallAudioHint(live: live).padding(.horizontal, 28) }
 
-            HStack(alignment: .top, spacing: 16) {
-                LiveTranscript(live: live, you: settings.prefs.yourName)
-                LiveNotes(live: live).frame(width: 300)
+            Divider()
+            GeometryReader { geo in
+                HStack(spacing: 0) {
+                    LiveTranscript(live: live, you: settings.prefs.yourName)
+                    Divider()
+                    LiveNotes(live: live).frame(width: min(290, geo.size.width * 0.34))
+                }
             }
-            .padding(.horizontal, 34)
-            .padding(.vertical, 22)
+            Divider()
 
             HStack(spacing: 12) {
-                Button("Discard") { confirmDiscard = true }
-                    .buttonStyle(CapsuleButtonStyle(tint: .secondary, prominent: false, height: 46))
+                Button("Discard…") { confirmDiscard = true }
+                    .buttonStyle(CapsuleButtonStyle(prominent: false, height: 36))
                     .disabled(live.stopping)
-                Button {
-                    recorder.stop()
-                } label: {
-                    HStack(spacing: 9) {
+                Spacer()
+                Button { recorder.stop() } label: {
+                    HStack(spacing: 8) {
                         if live.stopping {
                             ProgressView().controlSize(.small).tint(.white)
                         } else {
-                            RoundedRectangle(cornerRadius: 3).fill(.white).frame(width: 12, height: 12)
+                            RoundedRectangle(cornerRadius: 2).fill(.white).frame(width: 10, height: 10)
                         }
-                        Text(live.stopping ? "Finishing…" : "Stop and summarise")
+                        Text(live.stopping ? "Finishing…" : "Stop and Summarise")
                     }
                 }
-                .buttonStyle(CapsuleButtonStyle(tint: .red, height: 46))
+                .buttonStyle(CapsuleButtonStyle(tint: .recording, height: 36))
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(live.stopping)
+                .help("Stop recording and summarise (⌘↩)")
             }
-            .padding(.bottom, 26)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 14)
         }
-        .ambientGlow([.red, .pink, .orange], height: 420)
         .confirmationDialog("Throw this recording away?", isPresented: $confirmDiscard) {
             Button("Discard Recording", role: .destructive) { recorder.discard() }
         } message: {
@@ -471,18 +298,12 @@ struct LiveNotes: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "pencil.and.scribble")
-                    .foregroundStyle(LinearGradient(colors: [.orange, .pink], startPoint: .topLeading, endPoint: .bottomTrailing))
-                Text("Your notes").foregroundStyle(.secondary)
-            }
-            .font(.system(size: 13, weight: .semibold))
+            SectionTitle("Your notes")
             ZStack(alignment: .topLeading) {
                 if live.notes.isEmpty {
-                    Text("Jot things down as you go. They're kept with the meeting.")
+                    Text("Jot things down as you go. The summary takes them into account.")
                         .font(.system(size: 14))
                         .foregroundStyle(.tertiary)
-                        .padding(.leading, 5)
                         .allowsHitTesting(false)
                 }
                 TextEditor(text: $live.notes)
@@ -490,10 +311,13 @@ struct LiveNotes: View {
                     .lineSpacing(3)
                     .scrollContentBackground(.hidden)
                     .scrollIndicators(.never)
+                    .padding(.leading, -5) // the editor's own inset, so text lines up with the heading
+                    .accessibilityLabel("Your notes")
             }
         }
+        .padding(20)
         .frame(maxHeight: .infinity, alignment: .top)
-        .surface(radius: 20, padding: 18)
+        .background(Color.primary.opacity(0.025))
         .task(id: live.notes) {
             // Saved as you go, so nothing is lost if Murmur stops mid-meeting.
             try? await Task.sleep(for: .seconds(1))
@@ -513,22 +337,23 @@ struct WaveRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Text(title)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 78, alignment: .trailing)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 76, alignment: .leading)
                 .lineLimit(1)
             Canvas { context, size in
                 let count = history.count
                 let step = size.width / CGFloat(count)
                 for (i, level) in history.enumerated() {
-                    let height = max(3, CGFloat(level) * size.height)
-                    let rect = CGRect(x: CGFloat(i) * step + step * 0.2, y: (size.height - height) / 2,
-                                      width: step * 0.6, height: height)
+                    let height = max(2, CGFloat(level) * size.height)
+                    let width = min(3, step * 0.6)
+                    let rect = CGRect(x: CGFloat(i) * step + (step - width) / 2, y: (size.height - height) / 2, width: width, height: height)
                     let fade = 0.25 + 0.75 * Double(i) / Double(count)
-                    context.fill(Path(roundedRect: rect, cornerRadius: step * 0.3), with: .color(tint.opacity(fade)))
+                    context.fill(Path(roundedRect: rect, cornerRadius: width / 2), with: .color(tint.opacity(fade)))
                 }
             }
-            .frame(height: 34)
+            .frame(height: 24)
+            .accessibilityHidden(true)
         }
     }
 }
@@ -540,59 +365,30 @@ struct LiveTranscript: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     if live.pieces.isEmpty {
                         Text(live.kind == .solo ? "Start talking. Your words appear here every half a minute or so." : "Listening. What's said appears here every half a minute or so.")
                             .font(.system(size: 14))
                             .foregroundStyle(.secondary)
                     }
                     ForEach(live.lines) { piece in
-                        LiveLine(piece: piece, kind: live.kind, you: you)
-                            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 12)), removal: .opacity))
+                        SpokenLine(name: live.kind == .call ? (piece.track == .mic ? you : "The call") : nil,
+                                   color: piece.track == .mic ? .brand : .theCall) {
+                            Text(clock(piece.start)).foregroundStyle(.secondary)
+                        } text: {
+                            Text(piece.text)
+                        }
                     }
-                    ListeningDots().id("end")
+                    Color.clear.frame(height: 1).id("end")
                 }
-                .padding(22)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 20)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .animation(.smooth(duration: 0.4), value: live.pieces.count)
             }
-            .scrollIndicators(.hidden)
-            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.08),
-                                         .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom))
             .onChange(of: live.pieces.count) {
-                withAnimation(.smooth(duration: 0.5)) { proxy.scrollTo("end", anchor: .bottom) }
+                withAnimation(.smooth(duration: 0.4)) { proxy.scrollTo("end", anchor: .bottom) }
             }
-        }
-        .frame(maxHeight: .infinity)
-        .surface(radius: 20, padding: 0)
-    }
-}
-
-struct LiveLine: View {
-    let piece: Piece
-    let kind: MeetingKind
-    let you: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            if kind == .call {
-                Avatar(name: piece.track == .mic ? you : "C", color: piece.track == .mic ? .blue : .purple, size: 26)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    if kind == .call {
-                        Text(piece.track == .mic ? you : "The call")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(piece.track == .mic ? Color.blue : Color.purple)
-                    }
-                    Text(clock(piece.start)).font(.system(size: 11).monospacedDigit()).foregroundStyle(.tertiary)
-                }
-                Text(piece.text)
-                    .font(.system(size: 14))
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .onAppear { proxy.scrollTo("end", anchor: .bottom) }
         }
     }
 }
@@ -604,53 +400,30 @@ struct CallAudioHint: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 2)) { context in
             if !live.heardCall, context.date.timeIntervalSince(live.started) > 20 {
-                HStack(spacing: 10) {
-                    Image(systemName: "speaker.slash.fill").foregroundStyle(.orange)
-                    Text("Nothing heard from the call yet. If people are talking, allow Murmur under System Audio Recording.")
-                        .font(.system(size: 12.5))
-                    Spacer()
+                Banner(symbol: "speaker.slash", tint: .orange,
+                       text: "Nothing heard from the call yet. If people are talking, allow Murmur under System Audio Recording.") {
                     Button("Open Settings") {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture")!)
                     }
-                    .buttonStyle(CapsuleButtonStyle(tint: .orange, prominent: false, height: 26))
+                    .buttonStyle(CapsuleButtonStyle(prominent: false, height: 28))
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.orange.opacity(0.1)))
-                .transition(.opacity)
+                .padding(.bottom, 18)
             }
         }
     }
 }
 
+/// Pulses with a symbol effect, not a repeating `withAnimation`: that would sweep up the layout around it too.
 struct RecordingDot: View {
     var size: CGFloat = 10
-    @State private var on = false
 
     var body: some View {
-        Circle()
-            .fill(.red)
+        Image(systemName: "circle.fill")
+            .resizable()
             .frame(width: size, height: size)
-            .overlay(Circle().stroke(.red.opacity(0.5), lineWidth: 2).scaleEffect(on ? 2.4 : 1).opacity(on ? 0 : 1))
-            .onAppear { withAnimation(.easeOut(duration: 1.3).repeatForever(autoreverses: false)) { on = true } }
-    }
-}
-
-struct ListeningDots: View {
-    @State private var phase = false
-
-    var body: some View {
-        HStack(spacing: 5) {
-            ForEach(0 ..< 3) { i in
-                Circle()
-                    .fill(.secondary)
-                    .frame(width: 6, height: 6)
-                    .scaleEffect(phase ? 1 : 0.5)
-                    .opacity(phase ? 0.9 : 0.3)
-                    .animation(.easeInOut(duration: 0.6).repeatForever().delay(Double(i) * 0.2), value: phase)
-            }
-        }
-        .onAppear { phase = true }
+            .foregroundStyle(Color.recording)
+            .symbolEffect(.pulse, options: .repeating)
+            .accessibilityHidden(true)
     }
 }
 
@@ -666,59 +439,62 @@ struct MeetingDetail: View {
     @State private var confirmDelete = false
     @State private var combining = false
     @State private var problem: String?
+    /// Narrows the transcript to the lines containing this; starts as whatever the sidebar searched for.
+    @State private var find: String
+    @FocusState private var finding: Bool
+
+    init(meeting: Meeting, store: MeetingStore, recorder: MeetingRecorder, find: String) {
+        self.meeting = meeting
+        self.store = store
+        self.recorder = recorder
+        // Only when something was said that matches: a search that found the title shows the whole transcript.
+        let query = find.trimmingCharacters(in: .whitespaces)
+        let said = ([meeting] + store.parts(of: meeting)).contains { $0.turns.contains { $0.text.localizedStandardContains(query) } }
+        _find = State(initialValue: said ? query : "")
+        _title = State(initialValue: meeting.title)
+    }
 
     /// A combined meeting's parts, in order; [] for an ordinary meeting.
     private var parts: [Meeting] { store.parts(of: meeting) }
     private var hasSpeech: Bool { !meeting.turns.isEmpty || parts.contains { !$0.turns.isEmpty } }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                Button { store.open = meeting.partOf } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left").font(.system(size: 11, weight: .bold))
-                        Text(meeting.partOf.flatMap { store.meeting($0)?.title } ?? "Meetings").lineLimit(1)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    header
+                    status
+                    SummarySection(meeting: meeting, recorder: recorder, hasSpeech: hasSpeech)
+                    YourNotesCard(meeting: meeting, store: store)
+                    VStack(alignment: .leading, spacing: 14) {
+                        if hasSpeech || !meeting.isWorking { transcriptHeader }
+                        if meeting.isCombined {
+                            ForEach(Array(parts.enumerated()), id: \.element.id) { index, part in
+                                PartSection(number: index + 1, part: part, store: store, playback: playback, find: find)
+                            }
+                        } else if !meeting.turns.isEmpty {
+                            TranscriptList(meeting: meeting, playback: playback, find: find)
+                        } else if !meeting.isWorking {
+                            Text("No speech was heard in this recording.").foregroundStyle(.secondary)
+                        }
                     }
-                    .font(.system(size: 13, weight: .medium))
                 }
-                .buttonStyle(PressableStyle())
-                .foregroundStyle(.tint)
-
-                header
-                actions
-                if !meeting.isCombined, meeting.kind != .solo, !meeting.speakers.isEmpty {
-                    PeopleRow(meeting: meeting, store: store)
-                }
-                status
-                SummaryCard(meeting: meeting, recorder: recorder, hasSpeech: hasSpeech)
-                YourNotesCard(meeting: meeting, store: store)
-                if meeting.isCombined {
-                    ForEach(Array(parts.enumerated()), id: \.element.id) { index, part in
-                        PartSection(number: index + 1, part: part, store: store, playback: playback)
-                    }
-                } else {
-                    transcript
-                }
+                .pageColumn()
             }
-            .padding(.horizontal, 36)
-            .padding(.top, 26)
-            .padding(.bottom, playback.duration > 0 ? 90 : 36)
-            .frame(maxWidth: 880, alignment: .leading)
-            .frame(maxWidth: .infinity)
-            .animation(.smooth, value: meeting)
+            .onChange(of: playback.seeks) {
+                // Jumped along the waveform: bring what was being said there into view.
+                guard find.isEmpty, let playing = store.meeting(playback.loaded),
+                      let turn = playing.turns.last(where: { $0.start <= playback.time + 0.3 }) else { return }
+                withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo(turn.id, anchor: .center) }
+            }
         }
-        .ambientGlow([meeting.kind.tint, .purple, .pink])
-        .overlay(alignment: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if playback.duration > 0, !meeting.isWorking {
-                PlayerCapsule(playback: playback, caption: caption)
-                    .padding(.bottom, 16)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                PlayerBar(playback: playback, meeting: store.meeting(playback.loaded), caption: caption)
             }
         }
-        .onAppear {
-            title = meeting.title
-            playback.load(meeting.isCombined ? parts.first : meeting)
-        }
+        .toolbar { actions }
+        .onAppear { playback.load(meeting.isCombined ? parts.first : meeting) }
         .onDisappear {
             saveTitle()
             playback.pause()
@@ -728,61 +504,93 @@ struct MeetingDetail: View {
         .confirmationDialog("Delete “\(meeting.title)”?", isPresented: $confirmDelete) {
             Button("Delete Meeting", role: .destructive) { store.delete(meeting.id) }
         } message: {
-            Text(meeting.isCombined
-                ? "Its \(parts.count) parts go too, with their transcripts and recordings. To keep them, separate the parts instead."
-                : "Its summary, your notes, the transcript and the recording are deleted.")
+            Text(meeting.deleteWarning)
         }
         .sheet(isPresented: $combining) {
             CombineSheet(meeting: meeting, store: store) { others in combine(with: others) }
         }
     }
 
-    /// "Part 2" under the player of a combined meeting, so you know which recording is playing.
+    /// "Part 2" in the player of a combined meeting, so you know which recording is playing.
     private var caption: String? {
         guard meeting.isCombined, let index = parts.firstIndex(where: { $0.id == playback.loaded }) else { return nil }
         return "Part \(index + 1)"
     }
 
     private var header: some View {
-        HStack(alignment: .top, spacing: 18) {
-            GlossyIcon(symbol: meeting.isCombined ? "rectangle.stack.fill" : meeting.kind.symbol, tint: meeting.kind.tint, size: 60)
-            VStack(alignment: .leading, spacing: 8) {
-                TextField("Title", text: $title, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
-                    .onSubmit(saveTitle)
-                HStack(spacing: 16) {
-                    Label(meeting.started.formatted(.dateTime.weekday(.wide).day().month(.wide)), systemImage: "calendar")
-                    Label(meeting.started.formatted(date: .omitted, time: .shortened), systemImage: "clock")
-                    if meeting.duration > 0 { Label(meeting.durationText, systemImage: "timer") }
-                    if meeting.isCombined {
-                        Label("\(parts.count) parts", systemImage: "rectangle.stack")
-                    } else {
-                        Label(meeting.kind.title, systemImage: meeting.kind.symbol)
-                    }
+        VStack(alignment: .leading, spacing: 8) {
+            if let parent = store.meeting(meeting.partOf) {
+                Button { store.open = parent.id } label: {
+                    Label("Part of “\(parent.title)”", systemImage: "chevron.left").lineLimit(1)
                 }
-                .font(.system(size: 12.5))
-                .foregroundStyle(.secondary)
-                .labelStyle(TightLabel())
+                .buttonStyle(PressableStyle())
+                .font(.system(size: 13))
+                .foregroundStyle(Color.brand)
+            }
+            TextField("Title", text: $title, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 26, weight: .semibold))
+                .onSubmit(saveTitle)
+            Text(facts).font(.system(size: 13)).foregroundStyle(.secondary)
+            if !meeting.isCombined, meeting.kind != .solo, !meeting.speakers.isEmpty {
+                PeopleRow(meeting: meeting, store: store).padding(.top, 6)
             }
         }
     }
 
-    private var actions: some View {
-        HStack(spacing: 10) {
+    /// e.g. "Wednesday 9 December at 10:00 · 32 min · Call".
+    private var facts: String {
+        var facts = ["\(meeting.started.formatted(.dateTime.weekday(.wide).day().month(.wide))) at \(meeting.started.formatted(date: .omitted, time: .shortened))"]
+        if meeting.duration > 0 { facts.append(meeting.durationText) }
+        facts.append(meeting.isCombined ? "\(parts.count) parts" : meeting.kind.title)
+        return facts.joined(separator: " · ")
+    }
+
+    private var transcriptHeader: some View {
+        HStack(alignment: .center, spacing: 10) {
+            SectionTitle("Transcript")
+            if hasSpeech {
+                Text(find.isEmpty ? "\(([meeting] + parts).reduce(0) { $0 + wordCount($1) }.formatted()) words" : "\(matches) \(matches == 1 ? "match" : "matches")")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Find in transcript", text: $find)
+                        .textFieldStyle(.plain)
+                        .focused($finding)
+                        .onExitCommand { find = ""; finding = false }
+                    if !find.isEmpty {
+                        Button { find = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                            .buttonStyle(PressableStyle())
+                            .accessibilityLabel("Clear")
+                    }
+                }
+                .font(.system(size: 12.5))
+                .padding(.horizontal, 10)
+                .frame(width: 210, height: 28)
+                .panel(radius: 14, active: finding)
+                .background { // ⌘F
+                    Button("Find") { finding = true }.keyboardShortcut("f").opacity(0).accessibilityHidden(true)
+                }
+            }
+        }
+    }
+
+    private var matches: Int {
+        ([meeting] + parts).reduce(0) { $0 + $1.turns.count { $0.text.localizedStandardContains(find) } }
+    }
+
+    @ToolbarContentBuilder private var actions: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            Spacer() // pushes them to the right: the window has no title to do it
             Button {
                 copy(store.markdown(meeting))
-                withAnimation(.spring(response: 0.3)) { copied = true }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { withAnimation(.smooth) { copied = false } }
+                copied = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { copied = false }
             } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: copied ? "checkmark" : "doc.on.clipboard")
-                        .contentTransition(.symbolEffect(.replace))
-                    Text(copied ? "Copied" : "Copy for Claude")
-                }
-                .frame(minWidth: 132)
+                Label(copied ? "Copied" : "Copy for Claude", systemImage: copied ? "checkmark" : "doc.on.clipboard")
+                    .labelStyle(.titleAndIcon)
             }
-            .buttonStyle(CapsuleButtonStyle(tint: copied ? .green : .accentColor))
             .keyboardShortcut("c", modifiers: [.command, .shift])
             .disabled(!hasSpeech && meeting.writtenNotes.isEmpty)
             .help("The summary, your notes and the whole transcript as Markdown, ready to paste into Claude Code (⇧⌘C)")
@@ -796,11 +604,7 @@ struct MeetingDetail: View {
             } label: {
                 Label("Export", systemImage: "square.and.arrow.up")
             }
-            .menuStyle(.button)
-            .buttonStyle(CapsuleButtonStyle(prominent: false))
-            .fixedSize()
-
-            Spacer()
+            .help("Export")
 
             Menu {
                 Button("Summarise Again") { Task { await recorder.rewriteNotes(meeting.id) } }
@@ -824,62 +628,37 @@ struct MeetingDetail: View {
                 }
                 Button("Delete Meeting…", role: .destructive) { confirmDelete = true }
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color.primary.opacity(0.06)))
+                Label("More", systemImage: "ellipsis")
             }
-            .menuStyle(.button)
-            .buttonStyle(PressableStyle())
-            .menuIndicator(.hidden)
-            .fixedSize()
+            .help("More")
         }
     }
 
     @ViewBuilder private var status: some View {
         if let problem {
-            Banner(symbol: "exclamationmark.triangle.fill", tint: .orange, text: problem) {
+            Banner(symbol: "exclamationmark.triangle", tint: .orange, text: problem) {
                 Button("OK") { withAnimation { self.problem = nil } }
-                    .buttonStyle(CapsuleButtonStyle(tint: .orange, height: 28))
+                    .buttonStyle(CapsuleButtonStyle(prominent: false, height: 28))
             }
         }
         if meeting.isWorking {
             ProcessingCard(meeting: meeting, progress: recorder.progress[meeting.id])
-                .transition(.opacity.combined(with: .scale(scale: 0.98)))
         } else if meeting.stage == .interrupted {
-            Banner(symbol: "exclamationmark.triangle.fill", tint: .orange,
+            Banner(symbol: "exclamationmark.triangle", tint: .orange,
                    text: "Murmur stopped before this one was finished. The recording is safe.") {
                 Button("Finish It") { Task { await recorder.process(meeting.id) } }
-                    .buttonStyle(CapsuleButtonStyle(tint: .orange, height: 28))
+                    .buttonStyle(CapsuleButtonStyle(prominent: false, height: 28))
                     .disabled(!meeting.hasAudio)
             }
         } else if let problem = meeting.problem {
-            Banner(symbol: "exclamationmark.triangle.fill", tint: .orange, text: problem) {
+            Banner(symbol: "exclamationmark.triangle", tint: .orange, text: problem) {
                 if problem.contains("summar") || problem.contains("notes") {
                     Button("Try Again") { Task { await recorder.rewriteNotes(meeting.id) } }
-                        .buttonStyle(CapsuleButtonStyle(tint: .orange, height: 28))
+                        .buttonStyle(CapsuleButtonStyle(prominent: false, height: 28))
                 } else if problem.contains("voices"), meeting.hasAudio {
                     Button("Try Again") { Task { await recorder.process(meeting.id) } }
-                        .buttonStyle(CapsuleButtonStyle(tint: .orange, height: 28))
+                        .buttonStyle(CapsuleButtonStyle(prominent: false, height: 28))
                 }
-            }
-        }
-    }
-
-    private var transcript: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("Transcript").font(.system(size: 20, weight: .bold, design: .rounded))
-                if !meeting.turns.isEmpty {
-                    Text("\(wordCount(meeting)) words").font(.system(size: 12)).foregroundStyle(.tertiary)
-                }
-            }
-            if meeting.turns.isEmpty {
-                Text(meeting.isWorking ? "The conversation will appear here in a moment." : "No speech was heard in this recording.")
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 12)
-            } else {
-                TranscriptList(meeting: meeting, playback: playback)
             }
         }
     }
@@ -929,12 +708,10 @@ struct PeopleRow: View {
         FlowLayout(spacing: 8) {
             ForEach(meeting.speakers) { speaker in
                 SpeakerChip(speaker: speaker, color: speakerColor(speaker.id, in: meeting)) { name in
-                    withAnimation(.spring(response: 0.35)) {
-                        store.update(meeting.id) { m in
-                            guard let i = m.speakers.firstIndex(where: { $0.id == speaker.id }) else { return }
-                            m.speakers[i].name = name
-                            m.speakers[i].suggestion = nil
-                        }
+                    store.update(meeting.id) { m in
+                        guard let i = m.speakers.firstIndex(where: { $0.id == speaker.id }) else { return }
+                        m.speakers[i].name = name
+                        m.speakers[i].suggestion = nil
                     }
                 }
             }
@@ -948,71 +725,75 @@ struct PartSection: View {
     let part: Meeting
     @ObservedObject var store: MeetingStore
     @ObservedObject var playback: Playback
+    let find: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .center, spacing: 14) {
-                Text("Part \(number)")
-                    .font(.system(size: 12, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 11)
-                    .frame(height: 26)
-                    .background(Capsule().fill(part.kind.tint.gradient))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(part.title).font(.system(size: 20, weight: .bold, design: .rounded))
-                    HStack(spacing: 14) {
-                        Label(part.started.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute()), systemImage: "clock")
-                        if part.duration > 0 { Label(part.durationText, systemImage: "timer") }
-                        Label(part.kind.title, systemImage: part.kind.symbol)
-                        if !part.turns.isEmpty { Text("\(wordCount(part)) words") }
-                    }
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .labelStyle(TightLabel())
+        VStack(alignment: .leading, spacing: 14) {
+            Divider()
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Part \(number): \(part.title)").font(.system(size: 17, weight: .semibold))
+                    Text(facts).font(.system(size: 12.5)).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Open on Its Own") { store.open = part.id }
+                Button("Open") { store.open = part.id }
                     .buttonStyle(CapsuleButtonStyle(prominent: false, height: 28))
+                    .help("Open this part on its own")
             }
             if part.kind != .solo, !part.speakers.isEmpty { PeopleRow(meeting: part, store: store) }
-            if let summary = part.notes?.summary, !summary.isEmpty {
-                Text(summary)
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(4)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+            if find.isEmpty {
+                if let summary = part.notes?.summary, !summary.isEmpty {
+                    Text(summary)
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(4)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !part.writtenNotes.isEmpty { YourNotesCard(meeting: part, store: store) }
             }
-            if !part.writtenNotes.isEmpty { YourNotesCard(meeting: part, store: store) }
             if part.turns.isEmpty {
                 Text(part.isWorking ? "Murmur is still writing this part down." : "No speech was heard in this part.")
                     .foregroundStyle(.secondary)
             } else {
-                TranscriptList(meeting: part, playback: playback)
+                TranscriptList(meeting: part, playback: playback, find: find)
             }
         }
-        .padding(.top, 8)
+        .padding(.top, 6)
+    }
+
+    private var facts: String {
+        var facts = [part.started.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())]
+        if part.duration > 0 { facts.append(part.durationText) }
+        facts.append(part.kind.title)
+        return facts.joined(separator: " · ")
     }
 }
 
-/// A meeting's turns; click one to hear it.
+/// A meeting's turns, or only those containing `find`; click a time to hear it.
 struct TranscriptList: View {
     let meeting: Meeting
     @ObservedObject var playback: Playback
+    let find: String
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(meeting.turns.enumerated()), id: \.element.id) { index, turn in
+        let turns = find.isEmpty ? meeting.turns : meeting.turns.filter { $0.text.localizedStandardContains(find) }
+        LazyVStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                 TurnRow(turn: turn, meeting: meeting,
-                        continues: index > 0 && meeting.turns[index - 1].speaker == turn.speaker,
+                        continues: index > 0 && turns[index - 1].speaker == turn.speaker,
                         playing: playback.loaded == meeting.id && playback.playing
-                            && playback.time >= turn.start - 0.3 && playback.time < turn.end + 0.5) {
+                            && playback.time >= turn.start - 0.3 && playback.time < turn.end + 0.5,
+                        find: find) {
                     if playback.loaded != meeting.id { playback.load(meeting) }
                     playback.play(from: turn.start)
                 }
             }
+            if turns.isEmpty {
+                Text("Nobody says “\(find)” here.").foregroundStyle(.secondary).padding(.vertical, 8)
+            }
         }
-        .surface(radius: 18, padding: 10)
+        .padding(.horizontal, -10) // rows have their own inset for the highlight; the text lines up with the page
     }
 }
 
@@ -1031,17 +812,13 @@ struct YourNotesCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "pencil.and.scribble")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(LinearGradient(colors: [.orange, .pink], startPoint: .topLeading, endPoint: .bottomTrailing))
-                Text("Your notes").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
-            }
-            NotesEditor(text: $draft, placeholder: "Write anything down: what you decided, what to chase, what to remember.")
+            SectionTitle("Your notes")
+            NotesEditor(text: $draft, placeholder: "What you decided, what to chase, what to remember")
                 .focused($focused)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 11)
+                .panel(active: focused)
         }
-        .surface(radius: 20, padding: 20, highlighted: focused, tint: .orange)
-        .animation(.easeOut(duration: 0.2), value: focused)
         .onChange(of: meeting.yourNotes) {
             // Changed elsewhere (by Claude, say): show it, unless you're typing here.
             if !focused, (meeting.yourNotes ?? "") != draft { draft = meeting.yourNotes ?? "" }
@@ -1064,13 +841,13 @@ struct YourNotesCard: View {
 struct NotesEditor: View {
     @Binding var text: String
     let placeholder: String
-    var minHeight: CGFloat = 64
+    var minHeight: CGFloat = 20
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             // Sizes the editor: the same text, invisible, laid out at the same width.
-            Text(text + "\n")
-                .font(.system(size: 14.5))
+            Text(text.isEmpty || text.hasSuffix("\n") ? text + " " : text)
+                .font(.system(size: 14))
                 .lineSpacing(4)
                 .padding(.horizontal, 5)
                 .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
@@ -1078,13 +855,13 @@ struct NotesEditor: View {
                 .accessibilityHidden(true)
             if text.isEmpty {
                 Text(placeholder)
-                    .font(.system(size: 14.5))
+                    .font(.system(size: 14))
                     .foregroundStyle(.tertiary)
                     .padding(.leading, 5)
                     .allowsHitTesting(false)
             }
             TextEditor(text: $text)
-                .font(.system(size: 14.5))
+                .font(.system(size: 14))
                 .lineSpacing(4)
                 .scrollContentBackground(.hidden)
                 .scrollDisabled(true)
@@ -1109,29 +886,26 @@ struct CombineSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 14) {
-                GlossyIcon(symbol: "rectangle.stack.fill", tint: .indigo, size: 44)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Combine meetings").font(.system(size: 18, weight: .bold, design: .rounded))
-                    Text("“\(meeting.title)” and the meetings you pick become one meeting, with a part for each, in the order they happened. You can separate them again.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Combine meetings").font(.system(size: 17, weight: .semibold))
+                Text("“\(meeting.title)” and the meetings you pick become one meeting, with a part for each, in the order they happened. You can separate them again.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             ScrollView {
                 VStack(spacing: 2) {
                     ForEach(candidates) { other in
                         let on = chosen.contains(other.id)
                         Button {
-                            withAnimation(.spring(response: 0.25)) { if on { chosen.remove(other.id) } else { chosen.insert(other.id) } }
+                            if on { chosen.remove(other.id) } else { chosen.insert(other.id) }
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: on ? "checkmark.circle.fill" : "circle")
                                     .font(.system(size: 18))
-                                    .foregroundStyle(on ? Color.accentColor : .secondary)
+                                    .foregroundStyle(on ? Color.brand : .secondary)
                                     .contentTransition(.symbolEffect(.replace))
-                                GlossyIcon(symbol: other.isCombined ? "rectangle.stack.fill" : other.kind.symbol, tint: other.kind.tint, size: 30)
+                                KindIcon(other, size: 30)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(other.title).font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
                                     Text(other.started.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())
@@ -1144,7 +918,7 @@ struct CombineSheet: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(on ? Color.accentColor.opacity(0.1) : .clear))
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(on ? Color.brand.opacity(0.1) : .clear))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(PressableStyle())
@@ -1158,17 +932,17 @@ struct CombineSheet: View {
                 .padding(6)
             }
             .frame(height: 300)
-            .surface(radius: 14, padding: 0)
+            .panel()
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
-                    .buttonStyle(CapsuleButtonStyle(tint: .secondary, prominent: false))
+                    .buttonStyle(CapsuleButtonStyle(prominent: false))
                     .keyboardShortcut(.cancelAction)
                 Button(chosen.isEmpty ? "Combine" : "Combine \(chosen.count + 1) Meetings") {
                     combine(Array(chosen))
                     dismiss()
                 }
-                .buttonStyle(CapsuleButtonStyle(tint: .indigo))
+                .buttonStyle(CapsuleButtonStyle())
                 .keyboardShortcut(.defaultAction)
                 .disabled(chosen.isEmpty)
             }
@@ -1178,8 +952,8 @@ struct CombineSheet: View {
     }
 }
 
-/// The summary, front and centre: what the meeting was about, in a few sentences.
-struct SummaryCard: View {
+/// What the meeting was about, in a few sentences.
+struct SummarySection: View {
     let meeting: Meeting
     let recorder: MeetingRecorder
     /// Whether there's anything to summarise (in a combined meeting, in any of its parts).
@@ -1188,59 +962,39 @@ struct SummaryCard: View {
     @State private var copied = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(LinearGradient(colors: [.purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .symbolEffect(.pulse, isActive: meeting.stage == .notes)
-                Text("Summary").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
+                SectionTitle("Summary")
                 Spacer()
                 if let summary = meeting.notes?.summary, !summary.isEmpty {
                     Button {
                         copy(summary)
-                        withAnimation { copied = true }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { withAnimation { copied = false } }
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                     } label: {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .contentTransition(.symbolEffect(.replace))
-                            .foregroundStyle(copied ? .green : .secondary)
+                        Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc").font(.system(size: 12))
                     }
                     .buttonStyle(PressableStyle())
+                    .foregroundStyle(.secondary)
                     .help("Copy the summary")
                 }
             }
             content
         }
-        .surface(radius: 20, padding: 24)
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(LinearGradient(colors: [.purple.opacity(0.45), .pink.opacity(0.25), .clear, .clear],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
-        )
     }
 
     @ViewBuilder private var content: some View {
         if let summary = meeting.notes?.summary, !summary.isEmpty {
             Text(summary)
-                .font(.system(size: 15.5))
-                .lineSpacing(6)
+                .font(.system(size: 15))
+                .lineSpacing(5)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
-                .transition(.opacity.combined(with: .offset(y: 6)))
             Text("Written by \(meeting.notes?.writtenBy ?? "AI") from the transcript")
                 .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
         } else if meeting.isWorking {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach([1.0, 0.94, 0.97, 0.6], id: \.self) { width in
-                    GeometryReader { geo in
-                        Capsule().fill(Color.primary.opacity(0.07)).frame(width: geo.size.width * width)
-                    }
-                    .frame(height: 12)
-                }
-            }
-            .shimmer()
+            Text("Murmur writes this once the transcript is done.").foregroundStyle(.secondary)
         } else if !hasSpeech {
             Text("There's no speech in this recording to summarise.").foregroundStyle(.secondary)
         } else if Keychain.read(settings.prefs.provider.rawValue) == nil {
@@ -1265,96 +1019,58 @@ struct SummaryCard: View {
     }
 }
 
-/// What's happening after you press Stop, with the current step spinning and a sweep of light.
+/// What's happening after you press Stop: the three steps, with the current one filling up.
 struct ProcessingCard: View {
     let meeting: Meeting
     let progress: Double?
 
+    private static let order: [Meeting.Stage] = [.recording, .transcribing, .speakers, .notes, .ready]
     private var steps: [(stage: Meeting.Stage, title: String)] {
         [(.transcribing, "Transcribing"), (.speakers, meeting.kind == .solo ? "Tidying up" : "Telling voices apart"), (.notes, "Summarising")]
     }
 
     var body: some View {
-        let order: [Meeting.Stage] = [.recording, .transcribing, .speakers, .notes, .ready]
-        let now = order.firstIndex(of: meeting.stage) ?? 0
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 14) {
-                Spinner(tint: meeting.kind.tint)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(headline)
-                        .font(.system(size: 15, weight: .semibold))
-                        .contentTransition(.opacity)
-                    Text(detail).font(.system(size: 12.5)).foregroundStyle(.secondary)
-                }
-                Spacer()
-                HStack(spacing: 14) {
-                    ForEach(steps, id: \.stage) { step in
-                        let index = order.firstIndex(of: step.stage) ?? 0
-                        HStack(spacing: 5) {
-                            Image(systemName: index < now ? "checkmark.circle.fill" : index == now ? "circle.dotted" : "circle")
-                                .foregroundStyle(index < now ? .green : index == now ? meeting.kind.tint : .secondary.opacity(0.5))
-                            Text(step.title).foregroundStyle(index <= now ? .primary : .tertiary)
+        let now = Self.order.firstIndex(of: meeting.stage) ?? 0
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(steps, id: \.stage) { step in
+                    let index = Self.order.firstIndex(of: step.stage) ?? 0
+                    VStack(alignment: .leading, spacing: 8) {
+                        GeometryReader { geo in
+                            Capsule().fill(Color.primary.opacity(0.1))
+                            Capsule().fill(Color.brand)
+                                .frame(width: geo.size.width * (index < now ? 1 : index == now ? current : 0))
+                                .animation(.smooth(duration: 0.6), value: current)
                         }
-                        .font(.system(size: 12))
+                        .frame(height: 4)
+                        HStack(spacing: 6) {
+                            if index < now {
+                                Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Color.brand)
+                            } else if index == now {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Text(step.title).foregroundStyle(index <= now ? .primary : .secondary)
+                        }
+                        .font(.system(size: 13, weight: index == now ? .semibold : .regular))
                     }
                 }
             }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.06))
-                    Capsule()
-                        .fill(LinearGradient(colors: [meeting.kind.tint, .purple], startPoint: .leading, endPoint: .trailing))
-                        .frame(width: geo.size.width * fraction)
-                        .animation(.smooth(duration: 0.6), value: fraction)
-                        .shimmer()
-                }
-            }
-            .frame(height: 5)
+            Text(detail).font(.system(size: 12.5)).foregroundStyle(.secondary)
         }
-        .surface(radius: 18, padding: 18)
+        .padding(16)
+        .panel()
     }
 
-    private var headline: String {
-        switch meeting.stage {
-        case .transcribing: "Writing down every word"
-        case .speakers: meeting.kind == .solo ? "Tidying up" : "Working out who said what"
-        case .notes: "Writing the summary"
-        default: "Getting ready"
-        }
-    }
+    /// How far through the current step it is, 0 to 1; only transcribing can say.
+    private var current: Double { meeting.stage == .transcribing ? max(0.04, progress ?? 0.04) : 0.5 }
 
     private var detail: String {
         switch meeting.stage {
-        case .transcribing: progress.map { "\(Int($0 * 100))% of the recording, on this Mac" } ?? "On this Mac"
-        case .speakers: "Listening for each voice, on this Mac"
-        case .notes: "A title and a summary, by \(AppSettings.shared.prefs.tidyModel)"
-        default: ""
+        case .transcribing: progress.map { "\(Int($0 * 100))% of the recording written down, on this Mac. You can carry on with something else." } ?? "Writing down every word, on this Mac."
+        case .speakers: "Listening for each voice, on this Mac."
+        case .notes: "A title and a summary, by \(AppSettings.shared.prefs.tidyModel)."
+        default: "Getting ready."
         }
-    }
-
-    /// How far along the whole thing is, 0 to 1.
-    private var fraction: Double {
-        switch meeting.stage {
-        case .transcribing: 0.05 + 0.55 * (progress ?? 0.5)
-        case .speakers: 0.7
-        case .notes: 0.88
-        default: 0.02
-        }
-    }
-}
-
-struct Spinner: View {
-    let tint: Color
-    @State private var spinning = false
-
-    var body: some View {
-        Circle()
-            .trim(from: 0.1, to: 0.85)
-            .stroke(AngularGradient(colors: [tint.opacity(0.1), tint, .purple], center: .center),
-                    style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
-            .frame(width: 30, height: 30)
-            .rotationEffect(.degrees(spinning ? 360 : 0))
-            .onAppear { withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { spinning = true } }
     }
 }
 
@@ -1373,12 +1089,11 @@ struct Banner<Actions: View>: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(tint.opacity(0.1)))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(tint.opacity(0.25), lineWidth: 0.5))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tint.opacity(0.1)))
     }
 }
 
-/// A speaker's name with a coloured initial. Click to rename; offers a name heard in the conversation.
+/// A speaker's name in their colour. Click to rename; offers a name heard in the conversation.
 struct SpeakerChip: View {
     let speaker: Speaker
     let color: Color
@@ -1388,28 +1103,25 @@ struct SpeakerChip: View {
     @State private var draft = ""
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             Button {
                 draft = speaker.name.hasPrefix("Speaker") ? "" : speaker.name
                 editing = true
             } label: {
                 HStack(spacing: 7) {
-                    Avatar(name: speaker.name, color: color, size: 24)
-                    Text(speaker.name).font(.system(size: 13, weight: .semibold))
-                    if speaker.isYou { Text("you").font(.system(size: 11)).foregroundStyle(.secondary) }
-                    Image(systemName: "pencil")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .opacity(hovering ? 1 : 0)
+                    Circle().fill(color).frame(width: 8, height: 8)
+                    Text(speaker.isYou ? "\(speaker.name) (you)" : speaker.name)
                 }
+                .padding(.horizontal, 11)
+                .frame(height: 28)
+                .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle())
+            .onHover { hovering = $0 }
+            .help("Click to rename")
             .popover(isPresented: $editing, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 10) {
-                        Avatar(name: draft.isEmpty ? speaker.name : draft, color: color, size: 32)
-                        Text("Who is \(speaker.name)?").font(.headline)
-                    }
+                    Text("Who is \(speaker.name)?").font(.headline)
                     TextField("Name", text: $draft, prompt: Text("e.g. Priya"))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 220)
@@ -1424,27 +1136,20 @@ struct SpeakerChip: View {
                 .padding(16)
             }
             if let suggestion = speaker.suggestion {
+                Divider().frame(height: 14)
                 Button { rename(suggestion) } label: {
-                    HStack(spacing: 4) {
-                        Text("\(suggestion)?").font(.system(size: 12, weight: .semibold))
-                        Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
-                    }
-                    .padding(.horizontal, 9)
-                    .frame(height: 22)
-                    .background(Capsule().fill(color.opacity(0.15)))
-                    .foregroundStyle(color)
+                    Text("Is this \(suggestion)?")
+                        .foregroundStyle(Color.brand)
+                        .padding(.horizontal, 11)
+                        .frame(height: 28)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle())
                 .help("Sounds like \(speaker.name) is \(suggestion). Click to use that name.")
-                .transition(.scale.combined(with: .opacity))
             }
         }
-        .padding(.leading, 5)
-        .padding(.trailing, 12)
-        .frame(height: 34)
-        .background(Capsule().fill(Color(nsColor: .controlBackgroundColor)).shadow(color: .black.opacity(0.05), radius: 4, y: 1))
-        .overlay(Capsule().strokeBorder(hovering ? color.opacity(0.5) : Color.primary.opacity(0.08), lineWidth: 0.5))
-        .onHover { over in withAnimation(.easeOut(duration: 0.15)) { hovering = over } }
+        .font(.system(size: 13))
+        .panel(radius: 14, active: hovering)
     }
 
     private func save() {
@@ -1455,75 +1160,99 @@ struct SpeakerChip: View {
     }
 }
 
+/// Yours is always the violet; everyone else gets the next voice colour, in the order they're listed.
 func speakerColor(_ id: String, in meeting: Meeting) -> Color {
-    let palette: [Color] = [.blue, .purple, .orange, .green, .pink, .teal, .indigo, .brown, .mint, .red]
-    let index = meeting.speakers.firstIndex { $0.id == id } ?? 0
-    return palette[index % palette.count]
+    if id == "you" { return .brand }
+    let index = meeting.speakers.filter { !$0.isYou }.firstIndex { $0.id == id } ?? 0
+    return Color.voices[index % Color.voices.count]
 }
 
 // MARK: - Transcript
 
+/// Something said, laid out like a script: who and when in the margin, the words beside it.
+struct SpokenLine<Time: View, Words: View>: View {
+    /// Nil when there's nobody to name: notes to self, or the same person carrying on.
+    let name: String?
+    let color: Color
+    @ViewBuilder let time: Time
+    @ViewBuilder let text: Words
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                if let name { Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(color).lineLimit(1) }
+                time.font(.system(size: 11.5).monospacedDigit())
+            }
+            .frame(width: 84, alignment: .leading)
+            text
+                .font(.system(size: 14))
+                .lineSpacing(4)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 struct TurnRow: View {
     let turn: Turn
     let meeting: Meeting
-    /// Same speaker as the turn before: no repeated avatar and name.
+    /// Same speaker as the turn before: the name isn't repeated.
     let continues: Bool
     let playing: Bool
+    /// Marked in the text wherever it's said.
+    let find: String
     let play: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            if meeting.kind != .solo {
-                Group {
-                    if continues { Color.clear } else { Avatar(name: name, color: color, size: 30) }
+        SpokenLine(name: meeting.kind == .solo || continues ? nil : meeting.name(of: turn.speaker),
+                   color: speakerColor(turn.speaker, in: meeting)) {
+            Button(action: play) {
+                HStack(spacing: 4) {
+                    Text(clock(turn.start))
+                    Image(systemName: playing ? "speaker.wave.2.fill" : "play.fill")
+                        .font(.system(size: 8))
+                        .opacity(hovering || playing ? 1 : 0)
                 }
-                .frame(width: 30, height: continues ? 1 : 30)
+                .foregroundStyle(playing || hovering ? Color.brand : .secondary)
+                .contentShape(Rectangle())
             }
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    if meeting.kind != .solo, !continues {
-                        Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(color)
-                    }
-                    Button(action: play) {
-                        HStack(spacing: 4) {
-                            Image(systemName: playing ? "speaker.wave.2.fill" : "play.fill")
-                                .font(.system(size: 8, weight: .bold))
-                                .opacity(hovering || playing ? 1 : 0)
-                            Text(clock(turn.start)).font(.system(size: 11).monospacedDigit())
-                        }
-                        .foregroundStyle(playing ? Color.accentColor : .secondary)
-                    }
-                    .buttonStyle(PressableStyle())
-                    .disabled(!meeting.hasAudio)
-                    .help("Play from here")
-                }
-                Text(turn.text)
-                    .font(.system(size: 14.5))
-                    .lineSpacing(4)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .buttonStyle(PressableStyle())
+            .disabled(!meeting.hasAudio)
+            .help("Play from here")
+            .accessibilityLabel("Play from \(clock(turn.start))")
+        } text: {
+            Text(words)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(playing ? Color.accentColor.opacity(0.09) : hovering ? Color.primary.opacity(0.035) : .clear)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(playing ? Color.brand.opacity(0.1) : Color.primary.opacity(hovering ? 0.03 : 0))
         )
-        .animation(.easeOut(duration: 0.2), value: playing)
-        .onHover { over in withAnimation(.easeOut(duration: 0.12)) { hovering = over } }
+        .onHover { hovering = $0 }
     }
 
-    private var name: String { meeting.name(of: turn.speaker) }
-    private var color: Color { speakerColor(turn.speaker, in: meeting) }
+    private var words: AttributedString {
+        var words = AttributedString(turn.text)
+        guard !find.isEmpty else { return words }
+        var from = turn.text.startIndex
+        while let match = turn.text.range(of: find, options: [.caseInsensitive, .diacriticInsensitive], range: from ..< turn.text.endIndex),
+              !match.isEmpty {
+            if let range = Range(match, in: words) { words[range].backgroundColor = .yellow.opacity(0.45) }
+            from = match.upperBound
+        }
+        return words
+    }
 }
 
-/// The floating player at the bottom of a meeting: play/pause, where you are, the recording's waveform
-/// to scrub along, and its speed.
-struct PlayerCapsule: View {
+/// The player along the bottom of a meeting: play/pause, where you are, the recording's waveform in each
+/// speaker's colour to scrub along, and its speed.
+struct PlayerBar: View {
     @ObservedObject var playback: Playback
+    /// The meeting whose recording is loaded, for who's speaking when.
+    let meeting: Meeting?
     /// e.g. "Part 2", when a combined meeting's part is loaded.
     var caption: String? = nil
 
@@ -1531,33 +1260,26 @@ struct PlayerCapsule: View {
         HStack(spacing: 12) {
             Button { playback.playing ? playback.pause() : playback.play(from: nil) } label: {
                 Image(systemName: playback.playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 14, weight: .bold))
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 38, height: 38)
-                    .background(Circle().fill(Color.accentColor.gradient))
+                    .font(.system(size: 13, weight: .bold))
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(Color.brandFill))
                     .foregroundStyle(.white)
-                    .shadow(color: .accentColor.opacity(0.35), radius: 6, y: 2)
             }
             .buttonStyle(PressableStyle())
-            if let caption {
-                Text(caption).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).fixedSize()
-            }
-            Text(clock(playback.time)).font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                .frame(width: 46, alignment: .trailing)
-            WaveformScrubber(playback: playback)
-                .frame(height: 32)
-            Text(clock(playback.duration)).font(.system(size: 11.5).monospacedDigit()).foregroundStyle(.secondary)
-                .frame(width: 46, alignment: .leading)
+            .accessibilityLabel(playback.playing ? "Pause" : "Play")
+            if let caption { Text(caption).font(.system(size: 12, weight: .medium)).fixedSize() }
+            Text(clock(playback.time)).frame(minWidth: 40, alignment: .trailing)
+            WaveformScrubber(playback: playback, meeting: meeting).frame(height: 30)
+            Text(clock(playback.duration)).foregroundStyle(.secondary).frame(minWidth: 40, alignment: .leading)
             SpeedMenu(playback: playback)
         }
-        .padding(.leading, 9)
-        .padding(.trailing, 14)
+        .font(.system(size: 12).monospacedDigit())
+        .padding(.horizontal, 36)
+        .frame(maxWidth: pageWidth + 72)
         .frame(height: 58)
-        .frame(maxWidth: 720)
-        .background(Capsule().fill(.regularMaterial))
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.15), radius: 18, y: 6)
-        .padding(.horizontal, 28)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
     }
 }
 
@@ -1573,6 +1295,8 @@ final class Playback: ObservableObject {
     @Published private(set) var rate: Float = Playback.savedRate
     /// The loaded recording's loudness, 20 readings a second (`Loudness.envelope`); nil while it's read.
     @Published private(set) var envelope: [Float]?
+    /// Counts jumps along the waveform, so the transcript can follow them.
+    @Published private(set) var seeks = 0
     private var players: [AVAudioPlayer] = []
     private var timer: Timer?
     private var reading: Task<Void, Never>?
@@ -1658,6 +1382,7 @@ final class Playback: ObservableObject {
         pause()
         players.forEach { $0.currentTime = seconds }
         if wasPlaying { play(from: nil) }
+        seeks += 1
     }
 }
 

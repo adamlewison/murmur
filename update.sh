@@ -27,6 +27,9 @@ pkill -x Murmur 2>/dev/null && sleep 0.5 || true # never overwrite a running bin
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Info.plist "$app/Contents/"
 cp Murmur.icns "$app/Contents/Resources/"
+# The accent colour (Color.brandFill), for the parts macOS draws itself, like the sidebar's selection.
+xcrun actool Assets.xcassets --compile "$app/Contents/Resources" --platform macosx --minimum-deployment-target 15.0 \
+    --accent-color AccentColor --output-partial-info-plist /dev/null >/dev/null
 cp "$bin/Murmur" "$app/Contents/MacOS/"
 codesign --force --sign "$identity" --identifier local.murmur "$app"
 

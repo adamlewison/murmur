@@ -90,15 +90,13 @@ struct MeetingBarView: View {
                     .transition(.scale(scale: 0.6, anchor: .top).combined(with: .opacity))
             case .working(let text):
                 glass {
-                    Spinner(tint: .pink).scaleEffect(0.6).frame(width: 20, height: 20)
+                    ProgressView().controlSize(.small).environment(\.colorScheme, .dark)
                     Text(text).font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
                 }
                 .transition(.scale(scale: 0.8).combined(with: .opacity))
             case .ready(let meeting):
                 glass {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(LinearGradient(colors: [.purple, .pink], startPoint: .top, endPoint: .bottom))
+                    Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(meeting.notes == nil ? "Transcript ready" : "Summary ready")
                             .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
@@ -119,6 +117,7 @@ struct MeetingBarView: View {
         }
         .frame(width: 380, height: 86, alignment: .top)
         .padding(.top, 6)
+        .environment(\.colorScheme, .dark) // it's dark glass whatever the Mac's appearance
     }
 
     private func glass<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -138,7 +137,6 @@ struct BarGlass: View {
             .overlay(Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.25), .white.opacity(0.05)],
                                                            startPoint: .top, endPoint: .bottom), lineWidth: 0.7))
             .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
-            .environment(\.colorScheme, .dark)
     }
 }
 
@@ -146,20 +144,19 @@ struct RecordingBar: View {
     @ObservedObject var live: LiveMeeting
     let stop: () -> Void
     let open: () -> Void
-    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 11) {
             RecordingDot(size: 8)
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 Text(clock(context.date.timeIntervalSince(live.started)))
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .font(.system(size: 15, weight: .semibold))
                     .monospacedDigit()
                     .contentTransition(.numericText())
                     .foregroundStyle(.white)
             }
-            MiniWave(history: Array(live.micHistory.suffix(live.kind == .call ? 10 : 16)), tint: .blue)
-            if live.kind == .call { MiniWave(history: Array(live.callHistory.suffix(10)), tint: .purple) }
+            MiniWave(history: Array(live.micHistory.suffix(live.kind == .call ? 10 : 16)), tint: .brand)
+            if live.kind == .call { MiniWave(history: Array(live.callHistory.suffix(10)), tint: .theCall) }
             Spacer(minLength: 0)
             Button(action: stop) {
                 HStack(spacing: 6) {
@@ -169,9 +166,8 @@ struct RecordingBar: View {
                 .fixedSize()
                 .padding(.horizontal, 12)
                 .frame(height: 28)
-                .background(Capsule().fill(LinearGradient(colors: [.red.mix(with: .white, by: 0.1), .red], startPoint: .top, endPoint: .bottom)))
+                .background(Capsule().fill(Color.recording))
                 .foregroundStyle(.white)
-                .shadow(color: .red.opacity(0.4), radius: 6, y: 2)
             }
             .buttonStyle(PressableStyle())
             .disabled(live.stopping)
@@ -181,10 +177,8 @@ struct RecordingBar: View {
         .padding(.trailing, 9)
         .frame(width: live.kind == .call ? 310 : 280, height: 46)
         .background(BarGlass())
-        .scaleEffect(hovering ? 1.03 : 1)
         .contentShape(Capsule())
         .onTapGesture(perform: open)
-        .onHover { over in withAnimation(.spring(response: 0.3)) { hovering = over } }
         .help("Click to see the live transcript")
     }
 }
@@ -198,7 +192,7 @@ struct MiniWave: View {
         HStack(alignment: .center, spacing: 2) {
             ForEach(Array(history.enumerated()), id: \.offset) { _, level in
                 Capsule()
-                    .fill(tint.mix(with: .white, by: 0.25))
+                    .fill(tint)
                     .frame(width: 2.5, height: max(3, CGFloat(level) * 20))
             }
         }

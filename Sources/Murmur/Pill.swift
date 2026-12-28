@@ -113,7 +113,7 @@ struct PillView: View {
         switch model.phase {
         case .listening(let handsFree):
             HStack(spacing: 10) {
-                Circle().fill(Color.red).frame(width: 7, height: 7)
+                Circle().fill(Color.recording).frame(width: 7, height: 7)
                 Meter(levels: model.levels)
                 if handsFree {
                     Text("tap ⌥ to finish")
@@ -126,9 +126,7 @@ struct PillView: View {
             ThinkingDots().frame(width: 60)
         case .tidying:
             HStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.78, green: 0.62, blue: 1))
+                Text("Tidying").font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.8))
                 ThinkingDots()
             }
         case .message(let text):
