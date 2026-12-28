@@ -100,10 +100,16 @@ enum CallAudioError: LocalizedError {
 
 /// Everything the Mac plays, except Murmur's own sounds, through a Core Audio process tap (macOS 14.2+).
 /// The first time, macOS asks to allow "System Audio Recording"; until it's allowed the tap hears silence.
+///
+/// The tap is recorded on its own, not tied to the speakers or headphones. Tied to them, it runs at their
+/// rate, which drops when a call starts using AirPods' microphone, while the tap's format still says
+/// 48 kHz: the call came out as fast, high-pitched squeaks.
 final class CallAudioSource: SoundSource {
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var deviceID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
+    private var rateListener: AudioObjectPropertyListenerBlock?
+    private var format: AVAudioFormat? // read and changed on `queue` once started
     private let queue = DispatchQueue(label: "murmur.call-audio")
     private let downmixer = Downmixer()
 
@@ -117,25 +123,35 @@ final class CallAudioSource: SoundSource {
         var asbd = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
         try check(AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, &asbd), "reading its format")
-        guard let format = AVAudioFormat(streamDescription: &asbd) else { throw CallAudioError.failed("reading its format", -1) }
 
-        let output = try defaultOutputUID()
         let aggregate: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Murmur call audio",
             kAudioAggregateDeviceUIDKey: "local.murmur.call-audio.\(UUID().uuidString)",
-            kAudioAggregateDeviceMainSubDeviceKey: output,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
             kAudioAggregateDeviceTapAutoStartKey: true,
-            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: output]],
             kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true, kAudioSubTapUIDKey: description.uuid.uuidString]],
         ]
         try check(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &deviceID), "creating its device")
 
-        let downmixer = self.downmixer
-        try check(AudioDeviceCreateIOProcIDWithBlock(&procID, deviceID, queue) { _, input, _, _, _ in
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil) else { return }
-            onSamples(downmixer.convert(buffer))
+        // Sound arrives at the device's rate, whatever the tap's format says, so go by the device.
+        format = Self.format(asbd, at: deviceRate())
+        guard format != nil else {
+            stop()
+            throw CallAudioError.failed("reading its format", -1)
+        }
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self, let rate = self.deviceRate() else { return }
+            self.format = Self.format(asbd, at: rate)
+        }
+        var rateAddress = Self.rateAddress
+        try check(AudioObjectAddPropertyListenerBlock(deviceID, &rateAddress, queue, listener), "watching its rate")
+        rateListener = listener
+
+        try check(AudioDeviceCreateIOProcIDWithBlock(&procID, deviceID, queue) { [weak self] _, input, _, _, _ in
+            guard let self, let format = self.format,
+                  let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil) else { return }
+            onSamples(self.downmixer.convert(buffer))
         }, "listening")
         try check(AudioDeviceStart(deviceID, procID), "starting")
     }
@@ -144,10 +160,13 @@ final class CallAudioSource: SoundSource {
         if deviceID != kAudioObjectUnknown {
             AudioDeviceStop(deviceID, procID)
             if let procID { AudioDeviceDestroyIOProcID(deviceID, procID) }
+            var rateAddress = Self.rateAddress
+            if let rateListener { AudioObjectRemovePropertyListenerBlock(deviceID, &rateAddress, queue, rateListener) }
             AudioHardwareDestroyAggregateDevice(deviceID)
         }
         if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
         procID = nil
+        rateListener = nil
         deviceID = AudioObjectID(kAudioObjectUnknown)
         tapID = AudioObjectID(kAudioObjectUnknown)
     }
@@ -171,17 +190,21 @@ final class CallAudioSource: SoundSource {
         return status == noErr && object != kAudioObjectUnknown ? object : nil
     }
 
-    private func defaultOutputUID() throws -> String {
-        var device = AudioObjectID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        try check(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device), "finding the speakers")
-        var uid: Unmanaged<CFString>?
-        size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        address.mSelector = kAudioDevicePropertyDeviceUID
-        try check(AudioObjectGetPropertyData(device, &address, 0, nil, &size, &uid), "naming the speakers")
-        guard let uid else { throw CallAudioError.failed("naming the speakers", -1) }
-        return uid.takeRetainedValue() as String
+    private static let rateAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+
+    /// The rate sound is really arriving at; nil if it can't be read.
+    private func deviceRate() -> Double? {
+        var rate = 0.0
+        var size = UInt32(MemoryLayout<Double>.size)
+        var address = Self.rateAddress
+        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &rate)
+        return status == noErr && rate > 0 ? rate : nil
+    }
+
+    private static func format(_ description: AudioStreamBasicDescription, at rate: Double?) -> AVAudioFormat? {
+        var description = description
+        if let rate { description.mSampleRate = rate }
+        return AVAudioFormat(streamDescription: &description)
     }
 }
 
